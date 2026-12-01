@@ -3,6 +3,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
+import { executeMcpOperation, resolveMcpServer, describeMcpServer, mcpInventory, parseMcpCommand, redactMcpValue, McpOperationError } from "./mcp.js";
 import { askHermes, hermesConfig, hermesStatus, probeHermes } from "@prismtek/buap-hermes-bridge";
 import { askHermesCli, probeHermesCli } from "@prismtek/buap-hermes-bridge/cli";
 import {
@@ -66,6 +67,8 @@ export type SessionState = {
   cwd?: string;
   mcpServers: unknown[];
   createdAt: string;
+  /** Active host-owned prompt cancellation; never persisted or serialized. */
+  activePrompt?: AbortController;
   /** Bounded non-durable chat history scoped to one ACP session; Hermes retains its own state separately. */
   hermesHistory?: Array<{ role: "user" | "assistant"; content: string }>;
 };
@@ -127,8 +130,9 @@ const RUNTIME_COMMANDS = [
   { name: "buap reminders", description: "List pending Apple Reminders (macOS only)." },
   { name: "buap add-reminder", description: "Create an Apple Reminder after permission (macOS only).", input: { hint: 'title="Call Cody" dueDate="2026-07-01"' } },
   { name: "buap hatch-pet", description: "Prepare a Codex-host hatch-pet handoff plan, then verify generated artifacts.", input: { hint: 'profile="buddy" name="Buddy" | verify name="Buddy"' } },
-  { name: "buap mcp", description: "Show MCP server config passed by the ACP client." },
-  { name: "buap mcp invoke", description: "Prepare an MCP invocation plan (currently blocked).", input: { hint: 'server="github" tool="search" payload="{}"' } }
+  { name: "buap mcp", description: "Show registered MCP servers without credentials (no connection)." },
+  { name: "buap mcp tools", description: "Ask permission, connect to a session MCP server, and list its tools.", input: { hint: 'server="github"' } },
+  { name: "buap mcp invoke", description: "Ask permission, then invoke one advertised MCP tool.", input: { hint: 'server="github" tool="search" payload="{}"' } }
 ];
 
 let cachedVaultPath = "";
@@ -770,6 +774,7 @@ async function runTerminalCommand(args: RuntimeArgs): Promise<string> {
   const toolCallId = randomId("run");
   const allowed = await requestToolPermission(args, toolCallId, `Run ${command} ${commandArgs.join(" ")}`.trim(), "execute", { command, args: commandArgs, cwd: workspace });
   if (!allowed) return `Run blocked: permission was not granted for \`${command}\`.`;
+  args.session.activePrompt?.signal.throwIfAborted();
   sendToolCallUpdate(args, toolCallId, { status: "in_progress", content: [{ type: "content", content: { type: "text", text: `Starting terminal command: ${command} ${commandArgs.join(" ")}`.trim() } }] });
   const created = (await args.client.requestClient("terminal/create", { sessionId: args.session.sessionId, command, args: commandArgs, cwd: workspace, outputByteLimit: Number(process.env.BUAP_TERMINAL_OUTPUT_LIMIT || 1048576) })) as TerminalCreateResult;
   if (!created.terminalId) throw new Error("ACP terminal/create did not return a terminalId.");
@@ -777,62 +782,73 @@ async function runTerminalCommand(args: RuntimeArgs): Promise<string> {
   let exit: TerminalWaitResult = {};
   let output: TerminalOutputResult = {};
   try {
+    args.session.activePrompt?.signal.throwIfAborted();
     exit = (await args.client.requestClient("terminal/wait_for_exit", { sessionId: args.session.sessionId, terminalId: created.terminalId })) as TerminalWaitResult;
     output = (await args.client.requestClient("terminal/output", { sessionId: args.session.sessionId, terminalId: created.terminalId })) as TerminalOutputResult;
+  } catch (error) {
+    if (args.session.activePrompt?.signal.aborted) {
+      // Cancelling a local wait does not kill the host-owned process. Reconcile
+      // its real ID (including a late create response) before releasing it.
+      await args.client.requestClient("terminal/kill", { sessionId: args.session.sessionId, terminalId: created.terminalId }).catch(() => {});
+    }
+    throw error;
   } finally {
     await args.client.requestClient("terminal/release", { sessionId: args.session.sessionId, terminalId: created.terminalId });
   }
-  const ok = (exit.exitCode ?? output.exitStatus?.exitCode ?? 0) === 0;
+  const exitCode = exit.exitCode ?? output.exitStatus?.exitCode;
+  const signal = exit.signal ?? output.exitStatus?.signal;
+  const ok = exitCode === 0 && !signal;
   sendToolCallUpdate(args, toolCallId, { status: ok ? "completed" : "failed", rawOutput: { exit, output } });
-  return [`Terminal command completed: \`${command} ${commandArgs.join(" ")}\`.`, "", "```text", output.output || "(no output)", "```", "", `Exit: ${JSON.stringify(exit)}${output.truncated ? " (output truncated)" : ""}`].join("\n");
+  const outcome = ok ? "completed" : signal || typeof exitCode === "number" ? "failed" : "exit status unverified";
+  return [`Terminal command ${outcome}: \`${command} ${commandArgs.join(" ")}\`.`, "", "```text", output.output || "(no output)", "```", "", `Exit: ${JSON.stringify(exit)}${output.truncated ? " (output truncated)" : ""}`].join("\n");
 }
 
-function renderMcpStatus(args: RuntimeArgs): string {
-  const servers = args.session?.mcpServers ?? [];
-  const values = parseKeyValues(args.text);
-  const lower = args.text.toLowerCase();
-  if (lower.includes("/buap mcp invoke")) {
+async function runMcpCommand(args: RuntimeArgs): Promise<string> {
+  let toolCallId: string | undefined;
+  try {
+    const command = parseMcpCommand(args.text.trim());
+    const servers = args.session?.mcpServers ?? [];
+    if (command.operation === "status") {
+      return JSON.stringify({ status: "configured", servers: mcpInventory(servers), note: "Configuration is not a connection check. Use /buap mcp tools server=... to connect after permission." }, null, 2);
+    }
+    if (!args.session || !args.client) return JSON.stringify({ status: "blocked", reason: "missing_acp_client", message: "MCP actions require an ACP session and permission channel." });
+    const server = resolveMcpServer(servers, command.server!);
+    const signal = args.session.activePrompt?.signal;
+    if (signal?.aborted) throw new McpOperationError("cancelled", "MCP operation cancelled before permission.");
+    toolCallId = randomId("mcp");
+    const title = command.operation === "list" ? `Discover MCP tools on ${server.name}` : `Invoke ${server.name}/${command.tool}`;
+    // Configuration is snapshotted before consent; no prompt-provided endpoint, process or environment overrides.
+    const input = redactMcpValue({ server: describeMcpServer(server), operation: command.operation, ...(command.tool ? { tool: command.tool, arguments: command.arguments } : {}) }, server);
+    const allowed = await requestToolPermission(args, toolCallId, title, "execute", input);
+    if (!allowed) return JSON.stringify({ status: "blocked", reason: "permission_denied", server: server.name, operation: command.operation });
+    if (signal?.aborted) throw new McpOperationError("cancelled", "MCP operation cancelled before connection.");
+    sendToolCallUpdate(args, toolCallId, { status: "in_progress" });
+    const result = await executeMcpOperation(server, {
+      operation: command.operation, tool: command.tool, arguments: command.arguments,
+      cwd: workspaceRoot(args.buap, args.session), signal,
+      timeoutMs: Number(process.env.BUAP_MCP_TIMEOUT_MS || 30000)
+    });
+    const failed = "isError" in result && result.isError === true;
     const report = {
-      status: "blocked",
-      summary: "MCP server config is visible from ACP session context, but MCP-over-ACP invocation is not wired in this package yet.",
-      actions_taken: [
-        "inspected ACP session MCP server config",
-        "blocked direct MCP execution pending explicit ACP/MCP permission handling"
-      ],
-      evidence: servers,
-      requested: { server: values.server || null, tool: values.tool || null, payload: values.payload || null },
-      risks_or_permissions: [
-        "Direct MCP tool calls can mutate external systems.",
-        "Requires explicit ACP/MCP capability detection, session/request_permission integration, and per-tool transport policy."
-      ],
-      reason_blocked: "MCP-over-ACP transport and permission policy are not implemented in this agent.",
-      next_implementation_requirement:
-        "Wire ACP fs/terminal-style permission flow for MCP tool calls, validate the requested server against session MCP config, and only then route through the chosen MCP transport.",
-      next_recommended_command: "/buap mcp"
+      status: failed ? "failed" : "completed", server: server.name, operation: command.operation,
+      ...(command.tool ? { tool: command.tool } : {}), result,
+      receipt: {
+        claim: `${title}: server ${failed ? "reported a tool error" : "returned a valid response"}`,
+        status: "verified", receipt_type: "tool_confirmation", checked_at: new Date().toISOString(),
+        checked_by: "buap-acp-agent", output_summary: failed ? "MCP tool returned isError=true." : "MCP operation completed through the official SDK.",
+        notes: "Confirms the server response, not independent verification of downstream state. No automatic tool retry."
+      }
     };
-    return [
-      "MCP invocation is not executed yet.",
-      "",
-      "Lil Buddy report:",
-      "",
-      "```json",
-      JSON.stringify(report, null, 2),
-      "```",
-      "",
-      "Requested:",
-      "",
-      "```json",
-      JSON.stringify({ server: values.server || null, tool: values.tool || null, payload: values.payload || null }, null, 2),
-      "```",
-      "",
-      "Available session MCP servers:",
-      "",
-      "```json",
-      JSON.stringify({ count: servers.length, servers }, null, 2),
-      "```"
-    ].join("\n");
+    sendToolCallUpdate(args, toolCallId, { status: failed ? "failed" : "completed", rawOutput: report });
+    return JSON.stringify(report, null, 2);
+  } catch (error) {
+    const known = args.session?.activePrompt?.signal.aborted
+      ? new McpOperationError("cancelled", "MCP operation cancelled; no automatic retry was attempted.", error instanceof McpOperationError && error.executionUnknown)
+      : error instanceof McpOperationError ? error : new McpOperationError("permission_error", "MCP operation could not obtain or complete the ACP permission request.");
+    const report = { status: known.code === "cancelled" ? "cancelled" : "failed", reason: known.code, message: known.message, execution_unknown: known.executionUnknown };
+    if (toolCallId) sendToolCallUpdate(args, toolCallId, { status: "failed", rawOutput: report });
+    return JSON.stringify(report, null, 2);
   }
-  return ["ACP session MCP context:", "", "```json", JSON.stringify({ count: servers.length, servers }, null, 2), "```", "", "Direct MCP tool execution should be added only after ACP/MCP capability and permission handling is wired."].join("\n");
 }
 
 function renderHelp(): string {
@@ -859,8 +875,9 @@ function renderHelp(): string {
     "- `/buap hatch-pet profile=\"buddy\" name=\"Buddy\"` — prepare a Codex-host hatch-pet handoff",
     "- `/buap hatch-pet profile=\"lil-buddy\" name=\"Lil Buddy\"` — prepare a Lil Buddy worker pet handoff",
     "- `/buap hatch-pet verify name=\"Buddy\"` — verify generated pet files after the host skill runs",
-    "- `/buap mcp` — show MCP server config passed by the ACP client",
-    "- `/buap mcp invoke server=\"...\" tool=\"...\" payload=\"{}\"` — currently reports a blocked MCP invocation plan",
+    "- `/buap mcp` — show registered MCP servers without credentials",
+    "- `/buap mcp tools server=\"...\"` — ask permission, connect, and list real MCP tools",
+    "- `/buap mcp invoke server=\"...\" tool=\"...\" payload=\"{}\"` — ask permission and invoke a registered server tool",
     "",
     "Destructive actions require ACP client capabilities plus explicit permission."
   ].join("\n");
@@ -868,6 +885,8 @@ function renderHelp(): string {
 
 export async function handleRuntimeCommand(args: RuntimeArgs): Promise<RuntimeResult> {
   const lower = args.text.trim().toLowerCase();
+  // Parse the outer MCP command before inspecting payload text for other slash commands.
+  if (/^\/buap mcp(?:\s|$)/i.test(args.text.trim())) return { handled: true, response: await runMcpCommand(args) };
   if (lower.includes("/buap help")) return { handled: true, response: renderHelp() };
   if (lower.includes("/buap hermes status")) {
     return { handled: true, response: JSON.stringify(hermesStatus(), null, 2) };
@@ -892,6 +911,5 @@ export async function handleRuntimeCommand(args: RuntimeArgs): Promise<RuntimeRe
   if (lower.includes("/buap add-reminder")) return { handled: true, response: await addReminderCommand(args) };
   if (lower.includes("/buap reminders")) return { handled: true, response: await listRemindersCommand(args) };
   if (lower.includes("/buap hatch-pet")) return { handled: true, response: await hatchPetCommand(args) };
-  if (lower.includes("/buap mcp")) return { handled: true, response: renderMcpStatus(args) };
   return { handled: false, response: "" };
 }

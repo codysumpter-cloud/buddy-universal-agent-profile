@@ -34,8 +34,18 @@ All markers referenced here are verified by `packages/buap-acp-agent/scripts/smo
 
 ## MCP
 
-- [x] `/buap mcp invoke` remains blocked until MCP-over-ACP transport and permission policy are implemented.
-- [x] The blocked response includes the requested server/tool/payload, the available session MCP server config, the reason it is blocked, and the next implementation requirement.
+Verified by `npm test` against real local SDK servers and the built ACP process:
+
+- [x] Status inventories registrations without opening connections or printing credentials.
+- [x] Discovery and invocation require ACP allow-once before process/network access.
+- [x] Stdio and Streamable HTTP perform real tool discovery and checksum computation.
+- [x] Denial, unknown servers, duplicate registrations, malformed payloads and unsafe transports execute nothing.
+- [x] Errors, empty output and oversized responses never report success.
+- [x] Credentials in result/error echoes are redacted without corrupting public config data.
+- [x] Redirects never send configured credentials to a second server.
+- [x] Cancellation and timeout close child processes without retries.
+- [x] Late consent after session closure cannot start work.
+- [x] The existing BUAP GitHub MCP server interoperates with the official client.
 
 ## Smoke-checked source markers
 

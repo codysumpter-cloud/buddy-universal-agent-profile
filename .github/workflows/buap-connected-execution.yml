@@ -1,0 +1,61 @@
+name: BUAP connected execution
+
+on:
+  pull_request:
+    paths:
+      - "packages/buap-acp-agent/**"
+      - "packages/buap-a2a-bridge/**"
+      - "packages/buap-agent-profile/**"
+      - "packages/buap-mission-control/**"
+      - "packages/buap-apple-notes-reminders/**"
+      - "packages/buap-knowledge-vault/**"
+      - "packages/buap-hatch-pet/**"
+      - "packages/buap-hermes-bridge/**"
+      - "plugins/buap/mcp/github/**"
+      - "scripts/buap-connected-smoke.mjs"
+      - ".github/workflows/buap-connected-execution.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/buap-acp-agent/**"
+      - "packages/buap-a2a-bridge/**"
+      - "packages/buap-agent-profile/**"
+      - "packages/buap-mission-control/**"
+      - "packages/buap-apple-notes-reminders/**"
+      - "packages/buap-knowledge-vault/**"
+      - "packages/buap-hatch-pet/**"
+      - "packages/buap-hermes-bridge/**"
+      - "plugins/buap/mcp/github/**"
+      - "scripts/buap-connected-smoke.mjs"
+      - ".github/workflows/buap-connected-execution.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connected:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: |
+            packages/buap-acp-agent/package-lock.json
+            packages/buap-a2a-bridge/package-lock.json
+      - name: Install pinned optional runtime dependencies
+        run: |
+          npm ci --prefix packages/buap-acp-agent --ignore-scripts --no-audit --no-fund
+          npm ci --prefix packages/buap-a2a-bridge --ignore-scripts --no-audit --no-fund
+      - name: Compile the ACP host and local dependencies
+        run: npm run build --prefix packages/buap-acp-agent
+      - name: Verify non-macOS Apple actions stay guarded
+        run: node packages/buap-apple-notes-reminders/scripts/smoke.mjs
+      - name: Exercise A2A to ACP to MCP and reload the completed mission
+        run: node scripts/buap-connected-smoke.mjs

@@ -1,11 +1,12 @@
 {
   "name": "@prismtek/buap-mission-control",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Portable verified mission DAG, approval gates, audit chain and budget control around BUAP AgentProfileRuntime.",
   "type": "module",
   "exports": {
     ".": "./src/index.mjs",
-    "./doctor": "./src/doctor.mjs"
+    "./doctor": "./src/doctor.mjs",
+    "./file-store": "./src/file-store.mjs"
   },
   "files": [
     "src",

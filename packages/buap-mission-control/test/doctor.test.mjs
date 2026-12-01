@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { AgentProfileRuntime } from "../../buap-agent-profile/src/index.mjs";
 import { MissionControl } from "../src/index.mjs";
 import {
-  inspectMission, captureMissionCheckpoint, verifyMissionCheckpoint, renderMissionReport,
+  inspectMission, captureMissionCheckpoint, verifyMissionCheckpoint, restoreMissionCheckpoint, renderMissionReport,
 } from "../src/doctor.mjs";
 
 const profile = {
@@ -33,6 +34,21 @@ const spec = () => ({
       depends_on: ["research"], capabilities: ["source"], checks: ["checks-pass"],
       estimated_tokens: 3000, estimated_cost_cents: 20 },
   ],
+});
+
+test("a valid outer checksum cannot bypass inner state invariants or corrupt the receiving runtime", () => {
+  const source = make();
+  source.agent.bindCapability("source", { evidence_ref: "host:verified" });
+  source.mission.begin("research");
+  const { sha256, ...checkpoint } = captureMissionCheckpoint(source.mission);
+  checkpoint.agent.tasks = [];
+  const stable = v => Array.isArray(v) ? "[" + v.map(stable).join(",") + "]" :
+    v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + stable(v[k])).join(",") + "}" : JSON.stringify(v);
+  checkpoint.sha256 = createHash("sha256").update(stable(checkpoint)).digest("hex");
+  const target = make();
+  const before = JSON.stringify([target.agent.snapshot(), target.mission.snapshot()]);
+  assert.throws(() => restoreMissionCheckpoint(target.mission, checkpoint), /reservations/);
+  assert.equal(JSON.stringify([target.agent.snapshot(), target.mission.snapshot()]), before);
 });
 function make() {
   const agent = new AgentProfileRuntime(profile);

@@ -4,3 +4,7 @@
 # Local claude config
 .claude/launch.json
 .claude-plugin/
+
+# Installed dependencies and generated TypeScript output stay local.
+node_modules/
+packages/*/dist/

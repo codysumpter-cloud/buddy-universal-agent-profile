@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AgentProfileRuntime } from "../../buap-agent-profile/src/index.mjs";
+import { MissionControl } from "../src/index.mjs";
+import { FileMissionStore } from "../src/file-store.mjs";
+
+const profile = {
+  schema: "prismtek-agent-profile-v1", id: "persistent-agent", display_name: "Persistent Agent",
+  relationship_role: "buddy", kind: "primary", mission: "Verify changes",
+  goals: ["Ship"], responsibilities: ["Review"], identity: { name_source: "user" },
+  memory: { namespace: "agents/persistent", shared_context: [], write_scopes: [] },
+  execution: { preferred_targets: ["local"], background_allowed: false, max_concurrent_tasks: 1 },
+  capabilities: { required: [], optional: ["local-test"], denied: [] },
+  autonomy: { proactive_research: false, create_tasks: false, schedule_tasks: false },
+  action_rules: [{ match: "test.run", behavior: "allow" }], channels: ["local"], schedules: [],
+};
+const manifest = {
+  id: "disk-recovery", title: "Persist real work", budget: { max_tokens: 1000, max_cost_cents: 10, max_parallel: 1 },
+  steps: [{ id: "verify", title: "Run tests", action: "test.run", depends_on: [], capabilities: ["local-test"],
+    checks: ["tests"], estimated_tokens: 100, estimated_cost_cents: 1 }],
+};
+function make() {
+  const agent = new AgentProfileRuntime(profile);
+  agent.bindCapability("local-test", { evidence_ref: "test:host-probe" });
+  return new MissionControl(agent, manifest);
+}
+async function disk(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "buap-checkpoint-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return { dir, file: path.join(dir, "mission.json"), store: new FileMissionStore(path.join(dir, "mission.json")) };
+}
+
+test("paired state survives a real disk roundtrip, with active work requiring reconciliation", async t => {
+  const { file, store } = await disk(t);
+  assert.equal(await store.read(), null);
+  const mission = make();
+  mission.begin("verify");
+  const saved = await store.save(mission, { expectedRevision: null });
+  assert.equal(saved.revision, 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), saved);
+  if (process.platform !== "win32") assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  const resumed = make();
+  const restored = await new FileMissionStore(file).restore(resumed);
+  assert.equal(resumed.status("verify"), "in_progress");
+  assert.deepEqual(restored.diagnosis.requires_reconciliation, ["verify"]);
+  assert.deepEqual(restored.disconnected_capabilities, ["local-test"]);
+  assert.deepEqual(resumed.runtime.capabilityReport().connected, []);
+  assert.equal(resumed.begin("verify").decision, "already_claimed");
+  assert.equal(resumed.report().receipts.length, 0);
+});
+
+test("completed evidence and measured usage reload without reopening the task", async t => {
+  const { store } = await disk(t);
+  const mission = make();
+  await store.save(mission, { expectedRevision: null });
+  mission.begin("verify");
+  mission.complete("verify", { result_ref: "test:run:123", checks: [{ name: "tests", status: "pass", evidence_ref: "artifact:log:123" }],
+    usage: { tokens: 40, cost_cents: 1 }, sources: ["git:source:123"] });
+  await store.save(mission, { expectedRevision: 0 });
+  const resumed = make();
+  const result = await store.restore(resumed, { minimumRevision: 1 });
+  assert.equal(result.revision, 1);
+  assert.equal(result.diagnosis.health, "completed");
+  assert.deepEqual(resumed.snapshot().receipts.verify, mission.snapshot().receipts.verify);
+  assert.deepEqual(resumed.report().spent, { tokens: 40, cost_cents: 1 });
+  assert.equal(resumed.begin("verify").decision, "already_claimed");
+  await assert.rejects(store.read({ minimumRevision: 2 }), /revision/);
+});
+
+test("independent concurrent writers cannot overwrite the same expected revision", async t => {
+  const { file, store } = await disk(t);
+  const mission = make();
+  await store.save(mission, { expectedRevision: null });
+  const results = await Promise.allSettled([
+    new FileMissionStore(file).save(mission, { expectedRevision: 0 }),
+    new FileMissionStore(file).save(mission, { expectedRevision: 0 }),
+  ]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(results.filter(r => r.status === "rejected").length, 1);
+  assert.match(results.find(r => r.status === "rejected").reason.message, /locked|revision conflict/);
+  assert.equal((await store.read()).revision, 1);
+  await assert.rejects(store.save(mission, { expectedRevision: 0 }), /revision conflict/);
+  await assert.rejects(store.save(mission, { expectedRevision: null }), /revision conflict/);
+  await assert.rejects(store.save(mission), /requires expectedRevision/);
+});
+
+test("failed writes preserve the last checkpoint and release their own lock", async t => {
+  const { dir, file, store } = await disk(t);
+  const mission = make();
+  await store.save(mission, { expectedRevision: null });
+  const before = await fs.readFile(file, "utf8");
+  const limited = new FileMissionStore(file, { maxBytes: Buffer.byteLength(before) + 20 });
+  mission.begin("verify");
+  await assert.rejects(limited.save(mission, { expectedRevision: 0 }), /size limit/);
+  assert.equal(await fs.readFile(file, "utf8"), before);
+  assert.deepEqual(await fs.readdir(dir), ["mission.json"]);
+  const saved = await store.save(mission, { expectedRevision: 0 });
+  assert.equal(saved.revision, 1);
+});
+
+test("a crashed writer lock is preserved for explicit operator reconciliation", async t => {
+  const { file, store } = await disk(t);
+  const mission = make();
+  await store.save(mission, { expectedRevision: null });
+  const marker = JSON.stringify({ pid: -1, created_at: "2000-01-01T00:00:00Z" });
+  await fs.writeFile(file + ".lock", marker);
+  await assert.rejects(store.save(mission, { expectedRevision: 0 }), /locked/);
+  assert.equal(await fs.readFile(file + ".lock", "utf8"), marker);
+  assert.equal((await store.read()).revision, 0);
+});
+
+test("corrupt checkpoints are rejected without changing a live mission", async t => {
+  const { file, store } = await disk(t);
+  const mission = make();
+  await store.save(mission, { expectedRevision: null });
+  const original = JSON.stringify([mission.runtime.snapshot(), mission.snapshot()]);
+  const tampered = await store.read();
+  tampered.agent.agent_id = "different-agent";
+  await fs.writeFile(file, JSON.stringify(tampered));
+  await assert.rejects(store.restore(mission), /checksum/);
+  assert.equal(JSON.stringify([mission.runtime.snapshot(), mission.snapshot()]), original);
+  await fs.writeFile(file, '{"truncated":');
+  await assert.rejects(store.read(), SyntaxError);
+  assert.equal(JSON.stringify([mission.runtime.snapshot(), mission.snapshot()]), original);
+});
+
+test("unknown failed usage remains reserved across process-state restoration", async t => {
+  const { store } = await disk(t);
+  const mission = make();
+  mission.begin("verify");
+  mission.fail("verify", { reason: "provider_disconnected" });
+  await store.save(mission, { expectedRevision: null });
+  const resumed = make();
+  const { diagnosis } = await store.restore(resumed);
+  assert.deepEqual(diagnosis.requires_usage_reconciliation, ["verify"]);
+  assert.equal(diagnosis.health, "needs_attention");
+  assert.deepEqual(resumed.remainingBudget(), { tokens: 900, cost_cents: 9 });
+  resumed.reconcileFailureUsage("verify", { usage: { tokens: 75, cost_cents: 1 }, evidence_ref: "provider:billing:42" });
+  await store.save(resumed, { expectedRevision: 0 });
+  const reread = make();
+  await store.restore(reread);
+  assert.deepEqual(reread.report().spent, { tokens: 75, cost_cents: 1 });
+  assert.deepEqual(reread.report().pending_usage, {});
+});

@@ -1,0 +1,44 @@
+name: BUAP A2A bridge
+
+on:
+  pull_request:
+    paths:
+      - "packages/buap-a2a-bridge/**"
+      - "packages/buap-agent-profile/**"
+      - "packages/buap-mission-control/**"
+      - "contracts/prismtek-agent-handoff-v1.md"
+      - ".github/workflows/buap-a2a-bridge.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/buap-a2a-bridge/**"
+      - "packages/buap-agent-profile/**"
+      - "packages/buap-mission-control/**"
+      - ".github/workflows/buap-a2a-bridge.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  interoperability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: packages/buap-a2a-bridge/package-lock.json
+      - name: Install pinned protocol dependencies
+        working-directory: packages/buap-a2a-bridge
+        run: npm ci --ignore-scripts
+      - name: Actual HTTP interoperability and authorization tests
+        working-directory: packages/buap-a2a-bridge
+        run: npm test
+      - name: Real file verification and replay example
+        working-directory: packages/buap-a2a-bridge
+        run: npm run example

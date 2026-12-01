@@ -4,7 +4,7 @@ This document describes the ACP permissioned-actions upgrade implemented on top 
 the guarded runtime command layer.
 
 The package can read workspace files, propose patches, route model prompts, inspect
-read-only Git status/diff, report MCP session context, ask for ACP permissions,
+read-only Git status/diff, discover and invoke session MCP tools after permission, ask for ACP permissions,
 write through the client filesystem, run checks through the client terminal, and
 advertise supported slash commands.
 
@@ -67,23 +67,23 @@ Required behavior:
 
 Safety rule: no shell interpolation. Use `command` plus `args[]`, not `sh -c`.
 
-### `/buap mcp invoke`
+### `/buap mcp tools` and `/buap mcp invoke`
 
-Purpose: prepare a future MCP-over-ACP call path.
-
-Input:
+Purpose: connect to one client-registered MCP server and execute actual discovery or a tool call through the official SDK.
 
 ```text
-/buap mcp invoke server="github" tool="search" payload="{}"
+/buap mcp tools server="github"
+/buap mcp invoke server="github" tool="search" payload='{"query":"BUAP"}'
 ```
 
-Required behavior for now:
+1. Parse the outer command and bounded JSON object; reject unregistered, duplicate, invalid or ambiguous server definitions before permission.
+2. Show a credential-safe preview with registered server identity and requested arguments.
+3. Request explicit ACP allow-once permission before spawning the stdio process or opening HTTP connections.
+4. Connect through the official `@modelcontextprotocol/client@2.4.0` stdio/HTTP transport, list the advertised tools, and invoke the exact named tool once.
+5. Return structured MCP results and an observed-response receipt. Preserve `isError` failures and reject empty results.
+6. Close transport resources on success, failure, timeout or session cancellation. No automatic retry occurs. Report uncertain remote outcomes after interrupted dispatch.
 
-1. Report the requested server/tool/payload.
-2. Show available session MCP server config.
-3. Return `blocked` until MCP-over-ACP transport and permission policy are wired.
-
-Safety rule: MCP calls can affect external systems; do not invoke tools until explicit ACP/MCP permission handling is implemented.
+`/buap mcp` is a no-network inventory. It prints no raw environment or header values. See the package README for configuration, supported protocol revisions, response limits and redaction boundaries.
 
 ## Command advertisement
 
@@ -111,7 +111,7 @@ After every `session/new`, send:
 
 ## Acceptance checks
 
-The package smoke test verifies these markers exist in source and compiled output:
+The package smoke test checks source and compiled command wiring; `npm test` additionally runs live stdio/HTTP MCP integration tests and real ACP-process cancellation tests. Smoke markers include:
 
 - `session/request_permission`
 - `fs/write_text_file`
@@ -125,7 +125,6 @@ The package smoke test verifies these markers exist in source and compiled outpu
 
 - No direct local workspace writes.
 - No shell-string execution.
-- No direct MCP tool invocation.
 - No source-control mutation such as commit, push, reset, checkout, or merge.
 
 ## Recommended implementation files

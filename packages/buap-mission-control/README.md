@@ -4,6 +4,8 @@
 
 Mission Control **does not** spawn workers, install agents, operate an LLM, talk to MCP/A2A, execute tools, write a database or authorize previously denied actions. A real host (Hermes, Codex, Work, Claude, local runner, etc.) supplies and separately verifies those capabilities.
 
+The core stays in memory. The optional `./file-store` export now saves and restores the existing paired checkpoint on a local filesystem. It does not start or retry work.
+
 ## What it adds
 
 | Capability | What actually happens |
@@ -15,7 +17,9 @@ Mission Control **does not** spawn workers, install agents, operate an LLM, talk
 | Token / cost budget | Each started step reserves tokens and integer cents from a mission-wide budget |
 | Parallelism | Mission limits active reservations independently of host task concurrency |
 | Evidence gate | Completion requires a result reference and every required check with evidence |
-| Hash-bound restore | Snapshots bind to the exact mission and Agent Profile; audit records have SHA-256 chaining |
+| Hash-bound restore | Snapshots bind to the exact mission and Agent Profile; audit records have SHA-256 chaining, and receipts, reservations and measured totals must agree with runtime tasks |
+| Failed-work accounting | Measured usage is charged even when work fails; unknown usage remains reserved until reconciled |
+| Optional disk recovery | Atomic paired checkpoints, revision compare-and-swap and exclusive writer locks prevent partial saves and lost concurrent writes |
 | Handoffs | Typed portable envelopes carry mission hash, scope, sources, checks and limits |
 
 **Limitations:** estimates cannot actually cap spending at the model provider; hosts must enforce provider quotas. SHA-256 event chaining detects accidental mutations but is not a signature or secure append-only log; protect persisted snapshots with filesystem/database permissions or signed receipts. A handoff is BUAP-native and is **not** an A2A protocol implementation.
@@ -64,9 +68,45 @@ console.log(mission.report());
 
 ## Recovery and idempotency
 
-Only one active step is claimed at a time per mission, and `begin()` rejects a second claim for an in-progress task. On restart, restore the **exact corresponding** Agent Profile snapshot first, then the Mission Control snapshot. The state check rejects mismatched profile/plan hashes, task statuses and audit alterations. Persist both together through the host's transactional storage or atomic snapshots; this library does not provide database transactions. Before retrying any external action after a crash, reconcile the remote system using idempotency keys or read-only status checks; no automatic retry is performed.
+A step is claimed once, bounded by the mission and agent concurrency limits, and `begin()` rejects a second claim for an in-progress task. On restart, restore the **exact corresponding** Agent Profile snapshot first, then the Mission Control snapshot. The state check rejects mismatched profile/plan hashes, task statuses, missing completion evidence, missing reservations, inconsistent usage totals and audit alterations. Persist both together through the host's transactional storage or the optional file store below. Before retrying any external action after a crash, reconcile the remote system using idempotency keys or read-only status checks; no automatic retry is performed.
 
 If an estimate exceeds the budget, the step stays unstarted. Actual usage may exceed reserved estimates; that overrun is reported in `spent` and constrains subsequent steps. A provider-level quota is still required for a hard spending limit.
+
+### Failed work still consumes resources
+
+`fail(id, { reason, usage })` records measured usage just as successful completion does. If the host cannot obtain actual usage, omit `usage`: the step becomes failed, its estimate remains in `pending_usage`, and new starts return `usage_reconciliation_required`. `spent` continues to contain only measured totals. After checking the provider or executor, call:
+
+```js
+mission.reconcileFailureUsage("inspect", {
+  usage: { tokens: 800, cost_cents: 4 },
+  evidence_ref: "provider:request:42"
+});
+```
+
+Explicit zero usage is valid when the host verifies no billable work happened. Old v1 snapshots with failed tasks and no usage records remain readable; those failures require reconciliation instead of being treated as free. This intentionally changes the earlier behavior that silently refunded every failed attempt.
+
+### Durable local checkpoints
+
+```js
+import path from "node:path";
+import { FileMissionStore } from "@prismtek/buap-mission-control/file-store";
+
+const store = new FileMissionStore(path.resolve("state/mission.json"));
+let checkpoint = await store.save(mission, { expectedRevision: null }); // Create only; revision 0.
+
+const claim = mission.begin("inspect");
+if (claim.started) {
+  checkpoint = await store.save(mission, { expectedRevision: checkpoint.revision });
+  // Only now run the authorized host action. Persist the actual result and
+  // measured usage with mission.complete()/fail(), then save the next revision.
+}
+```
+
+For recovery, construct a fresh MissionControl with the same profile and plan, then call `await store.restore(mission, { minimumRevision })`. The result includes `revision`, `diagnosis` and `disconnected_capabilities`. Active tasks remain in progress and appear in `diagnosis.requires_reconciliation`; they are never rerun by the store. All restored capability bindings are disconnected because saved evidence does not prove current connectivity. Probe the actual host tools before rebinding them and starting new work. Completed tasks retain their receipts and remain terminal.
+
+`read({ minimumRevision, profileHash, missionHash })` returns the verified checkpoint, or `null` if absent, for hosts with their own restoration flow. `save()` requires `expectedRevision: null` for first creation or the exact current integer revision for an update. A concurrent or stale writer fails without overwriting the current file. The store uses a private temporary file, file sync, atomic rename, and directory sync where supported; checkpoints are created with mode `0600` on POSIX systems. It rejects oversized or corrupt checkpoints.
+
+Use a trusted local directory, one file per runtime/mission pair, and a filesystem supporting exclusive creation and atomic rename. Hosts sharing one AgentProfileRuntime across several missions need a transaction encompassing all their mission state. This is not a distributed locking service. A lock left after a process crash is preserved: first establish that the writer has stopped and inspect the checkpoint, then explicitly remove the stale `.lock`. If a save fails after rename, read the checkpoint before retrying; the write may already have committed. Revisions and checksums do not protect against a malicious operator rolling storage back; keep an external minimum revision if that threat matters.
 
 ## Tests
 

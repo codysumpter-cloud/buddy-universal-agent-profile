@@ -55,6 +55,8 @@ BUAP repository's identity or homepage.
 | Local BUAP MCP | Node.js stdio JSON-RPC server with allowlisted GitHub tools | [Local MCP setup](plugins/buap/mcp/github/README.md) |
 | **Remote BUAP MCP** | Production Cloudflare Worker behind owner-only OAuth; 11 read-only BUAP tools including live GitHub probes and PR readiness checks | [Remote MCP source and security](adapters/buap-mcp-worker/README.md) |
 | GitHub API adapter | Scoped requests to `api.github.com`, shared by both MCP transports | [API source](plugins/buap/mcp/github/api.mjs) |
+| ACP MCP client | Permissioned tool discovery and invocation against session-registered stdio and HTTP MCP servers | [ACP agent](packages/buap-acp-agent/README.md) |
+| A2A bridge | Authenticated Agent Card discovery and task execution with receiving-agent policy and evidence gates | [A2A bridge](packages/buap-a2a-bridge/README.md) |
 
 Install the Claude Code plugin from this public repository:
 
@@ -88,14 +90,26 @@ BUAP's optional [Mission Control runtime](packages/buap-mission-control/README.m
 
 | Agentic capability | What BUAP delivers | What still belongs to the host |
 |---|---|---|
-| Multi-step missions | Dependency DAG, explicit step claims, resume/checkpoint state | Worker processes and durable snapshot storage |
-| Trust-aware tools | Fail-closed capability check, approval decisions, untrusted-source guard | Authentication, sandbox, MCP/A2A transport |
+| Multi-step missions | Dependency DAG, explicit step claims, paired checkpoints and optional atomic file storage | Worker processes, protected storage location and recovery decisions |
+| Trust-aware tools | Capability and approval checks; optional authenticated A2A and permissioned ACP MCP adapters | Credential provisioning, sandbox and deployment policy |
 | Budgets | Token and cost estimate reservation in integer cents | Actual provider usage ceilings and billing |
 | Quality gates | Named test/evidence requirements before completion | Running tests, reviewing diffs, independent human PR approval |
-| Delegation | Versioned, provenance-carrying handoff envelopes | Agent discovery, A2A implementation, worker isolation |
+| Delegation | Versioned handoffs plus an optional official-SDK A2A transport | Real action handlers, peer authorization and worker isolation |
 | Provenance | Mission/profile hashes and chained audit records | Secure storage, signed external logs, runtime observability |
 
 Start with [the runbook](runbooks/agentic-mission-control.md), [typed handoff contract](contracts/prismtek-agent-handoff-v1.md), and the existing [Agent Profile docs](docs/agent-profiles.md). Missing features must remain **unverified**, not silently labelled live.
+
+## Connected execution
+
+The [connected execution guide](docs/connected-execution.md) runs the optional
+A2A, ACP MCP and mission storage packages together. It uses the existing bundled
+GitHub MCP server, checks actual tool results, persists the paired mission state,
+restores its evidence and checks duplicate-request suppression. An opt-in live
+mode reads public GitHub metadata; the default stays on loopback and checks local
+MCP configuration only.
+
+These packages extend host capabilities. They do not change the current chat's
+tools, provision credentials, start a background agent, or perform model inference.
 
 **Artwork:** Buddy's four-state animated ASCII mascot was adapted from the archived [Buddy Brain](https://github.com/codysumpter-cloud/buddy-brain/blob/main/assets/buddy-brain-mascot.svg) README artwork, preserving its pixel identity and reduced-motion support. Historical code remains read-only.
 

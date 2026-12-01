@@ -1,8 +1,8 @@
 {
   "name": "@prismtek/buap-apple-notes-reminders",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
-  "description": "macOS-only Apple Notes and Reminders helper for BUAP agents, driven through osascript/AppleScript.",
+  "description": "Portable BUAP helper with runtime-guarded macOS Apple Notes and Reminders actions through osascript/AppleScript.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -24,9 +24,6 @@
   "engines": {
     "node": ">=20"
   },
-  "os": [
-    "darwin"
-  ],
   "devDependencies": {
     "@types/node": "^20.14.0",
     "typescript": "^5.5.0"

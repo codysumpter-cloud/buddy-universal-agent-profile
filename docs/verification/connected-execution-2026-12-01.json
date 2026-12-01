@@ -1,0 +1,437 @@
+{
+  "schema": "prismtek-connected-upgrade-validation-v1",
+  "base_commit": "75d7a577c0c9ed7ce9512519269476a40c3e9412",
+  "node": "v24.22.3",
+  "platform": "linux",
+  "started_at": "2026-12-01T22:08:12.022858+00:00",
+  "checks": [
+    {
+      "name": "core-runtime",
+      "command": [
+        "node",
+        "--test",
+        "packages/buap-agent-profile/test/runtime.test.mjs",
+        "packages/buap-mission-control/test/doctor.test.mjs",
+        "packages/buap-mission-control/test/file-store.test.mjs",
+        "packages/buap-mission-control/test/mission.test.mjs",
+        "packages/buap-compiler/test/compiler.test.mjs",
+        "packages/buap-compiler/test/init.test.mjs",
+        "packages/buap-compiler/test/life-output.test.mjs",
+        "packages/buap-compiler/test/life-profile.test.mjs",
+        "packages/buap-hermes-bridge/test/bridge.test.mjs",
+        "packages/buap-hermes-bridge/test/cli.test.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.518,
+      "output_sha256": "71a4cfba2ace78488ce1c08886284efe8d280a63587580e20fe29dfbc10ee02b",
+      "checked_at": "2026-12-01T22:08:12.540747+00:00",
+      "tests": 73,
+      "pass": 73,
+      "fail": 0,
+      "skipped": 0,
+      "receipt": {
+        "claim": "core-runtime verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node --test packages/buap-agent-profile/test/runtime.test.mjs packages/buap-mission-control/test/doctor.test.mjs packages/buap-mission-control/test/file-store.test.mjs packages/buap-mission-control/test/mission.test.mjs packages/buap-compiler/test/compiler.test.mjs packages/buap-compiler/test/init.test.mjs packages/buap-compiler/test/life-output.test.mjs packages/buap-compiler/test/life-profile.test.mjs packages/buap-hermes-bridge/test/bridge.test.mjs packages/buap-hermes-bridge/test/cli.test.mjs",
+        "output_summary": "Passed; 73/73 tests",
+        "checked_at": "2026-12-01T22:08:12.540747+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "a2a",
+      "command": [
+        "npm",
+        "test",
+        "--prefix",
+        "packages/buap-a2a-bridge"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.777,
+      "output_sha256": "cf9c0e10d3c48378e6b63dbeeb09a6db99c4bfda62281b2c97762f3429ebdf28",
+      "checked_at": "2026-12-01T22:08:13.319367+00:00",
+      "tests": 25,
+      "pass": 25,
+      "fail": 0,
+      "skipped": 0,
+      "receipt": {
+        "claim": "a2a verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "npm test --prefix packages/buap-a2a-bridge",
+        "output_summary": "Passed; 25/25 tests",
+        "checked_at": "2026-12-01T22:08:13.319367+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "acp-mcp",
+      "command": [
+        "npm",
+        "test",
+        "--prefix",
+        "packages/buap-acp-agent"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 7.19,
+      "output_sha256": "96b533338ef87283dba7f56cfc15d9fdfbc0535e3f6aaeb63546cdcf7198e5f0",
+      "checked_at": "2026-12-01T22:08:20.510138+00:00",
+      "tests": 25,
+      "pass": 25,
+      "fail": 0,
+      "skipped": 0,
+      "receipt": {
+        "claim": "acp-mcp verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "npm test --prefix packages/buap-acp-agent",
+        "output_summary": "Passed; 25/25 tests",
+        "checked_at": "2026-12-01T22:08:20.510138+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "acp-smoke",
+      "command": [
+        "npm",
+        "run",
+        "smoke",
+        "--prefix",
+        "packages/buap-acp-agent"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 1.59,
+      "output_sha256": "c82c2c9581f66125d9669f4b9a8d4af6f7909f1afb3692204923950edbad8830",
+      "checked_at": "2026-12-01T22:08:22.100365+00:00",
+      "receipt": {
+        "claim": "acp-smoke verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "npm run smoke --prefix packages/buap-acp-agent",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:22.100365+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "acp-launch",
+      "command": [
+        "node",
+        "packages/buap-acp-agent/scripts/local-smoke-check.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.246,
+      "output_sha256": "efc8ac17d86f3cd971d2bbbc2155e4688b52aa26fb9c509690f1f2d50b995d54",
+      "checked_at": "2026-12-01T22:08:22.346652+00:00",
+      "receipt": {
+        "claim": "acp-launch verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node packages/buap-acp-agent/scripts/local-smoke-check.mjs",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:22.346652+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "apple-portable-guards",
+      "command": [
+        "node",
+        "packages/buap-apple-notes-reminders/scripts/smoke.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.066,
+      "output_sha256": "54ab397acfc79afd69e8d78d93e43876ceb4ddea02a740276f6c931e7c54ae1f",
+      "checked_at": "2026-12-01T22:08:22.413671+00:00",
+      "receipt": {
+        "claim": "apple-portable-guards verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node packages/buap-apple-notes-reminders/scripts/smoke.mjs",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:22.413671+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "a2a-file-example",
+      "command": [
+        "npm",
+        "run",
+        "example",
+        "--prefix",
+        "packages/buap-a2a-bridge"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.43,
+      "output_sha256": "4da6f9de9be9793e69ba7f6e118523208b3710d72e3ffac62be40c34afaae3be",
+      "checked_at": "2026-12-01T22:08:22.844420+00:00",
+      "receipt": {
+        "claim": "a2a-file-example verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "npm run example --prefix packages/buap-a2a-bridge",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:22.844420+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "connected-local",
+      "command": [
+        "node",
+        "scripts/buap-connected-smoke.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.473,
+      "output_sha256": "e475dd0f3173d548ad71afed0128e8e17ccba50333fde453df83f0092cb805a3",
+      "checked_at": "2026-12-01T22:08:23.318275+00:00",
+      "receipt": {
+        "claim": "connected-local verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node scripts/buap-connected-smoke.mjs",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:23.318275+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "connected-live-github",
+      "command": [
+        "node",
+        "scripts/buap-connected-smoke.mjs",
+        "--live-github"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 9.952,
+      "output_sha256": "958caf1e71defbdd4e5b5103c1d35140016f7f784e36ae7660c944e50196014b",
+      "checked_at": "2026-12-01T22:08:33.270859+00:00",
+      "receipt": {
+        "claim": "connected-live-github verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node scripts/buap-connected-smoke.mjs --live-github",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:33.270859+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "conformance",
+      "command": [
+        "node",
+        "scripts/buap-conformance-check.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.066,
+      "output_sha256": "717c6147dc474204030a859a1ee955a63b127645aee4976c29c3571c2ca7eab5",
+      "checked_at": "2026-12-01T22:08:33.337036+00:00",
+      "receipt": {
+        "claim": "conformance verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node scripts/buap-conformance-check.mjs",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:33.337036+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "lint",
+      "command": [
+        "node",
+        "scripts/buap-lint.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.084,
+      "output_sha256": "e9d3abb23e57538dbe85b70e843603dae45c8fb8aa6708fb64270e421151cc48",
+      "checked_at": "2026-12-01T22:08:33.421610+00:00",
+      "receipt": {
+        "claim": "lint verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node scripts/buap-lint.mjs",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:33.421610+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "privacy",
+      "command": [
+        "node",
+        "scripts/buap-public-privacy-check.mjs"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.087,
+      "output_sha256": "b172f815d7bab40be6369b48ebd22fca5783a85dbc69eea1501b57d593825238",
+      "checked_at": "2026-12-01T22:08:33.509242+00:00",
+      "receipt": {
+        "claim": "privacy verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node scripts/buap-public-privacy-check.mjs",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:33.509242+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "stack-contract",
+      "command": [
+        "node",
+        "scripts/validate-prismtek-stack.mjs",
+        "--workspace",
+        ".",
+        "--local-only"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.063,
+      "output_sha256": "9f6af8620f946723c91784596c091e5a8bc55b23a109f502486ff25dfa4c5e9f",
+      "checked_at": "2026-12-01T22:08:33.572469+00:00",
+      "receipt": {
+        "claim": "stack-contract verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "node scripts/validate-prismtek-stack.mjs --workspace . --local-only",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:33.572469+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    },
+    {
+      "name": "diff",
+      "command": [
+        "git",
+        "diff",
+        "--cached",
+        "--check"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 0.006,
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "checked_at": "2026-12-01T22:08:33.579048+00:00",
+      "receipt": {
+        "claim": "diff verification command",
+        "status": "locally_verified",
+        "receipt_type": "command_output",
+        "command": "git diff --cached --check",
+        "output_summary": "Passed",
+        "checked_at": "2026-12-01T22:08:33.579048+00:00",
+        "checked_by": "BUAP validation runner"
+      }
+    }
+  ],
+  "integration_results": {
+    "connected-local": {
+      "schema": "prismtek-connected-smoke-v1",
+      "checked_at": "2026-12-01T22:08:23.275Z",
+      "status": "locally_verified",
+      "mode": "local-config-health",
+      "mcp_tool": "buap_github_health",
+      "permission_requests": 2,
+      "a2a_handler_executions": 1,
+      "mission_status": "completed",
+      "checkpoint_revision": 1,
+      "capabilities_disconnected_on_restore": [
+        "mcp-config"
+      ],
+      "result_ref": "sha256:7ad8c9ba4f1b0f24886f4db48992dac271754d7f23379b26f6f800009892564a",
+      "evidence": {
+        "name": "buap-github",
+        "api_origin": "https://api.github.com",
+        "allowlisted_repositories": [
+          "codysumpter-cloud/buddy-universal-agent-profile"
+        ],
+        "authenticated": false,
+        "write_tools_enabled": false,
+        "note": "Configured does not prove GitHub connectivity. Probe an allowlisted repo."
+      },
+      "limitations": [
+        "This checks transport and recovery; it is not a model-quality benchmark.",
+        "A2A duplicate suppression is scoped to this running server; a restart requires external reconciliation.",
+        "MCP health confirms local configuration and transport, not live GitHub access."
+      ]
+    },
+    "connected-live-github": {
+      "schema": "prismtek-connected-smoke-v1",
+      "checked_at": "2026-12-01T22:08:33.233Z",
+      "status": "locally_verified",
+      "mode": "public-github-read",
+      "mcp_tool": "buap_github_repo",
+      "permission_requests": 2,
+      "a2a_handler_executions": 1,
+      "mission_status": "completed",
+      "checkpoint_revision": 1,
+      "capabilities_disconnected_on_restore": [
+        "github"
+      ],
+      "result_ref": "sha256:7070f06eaa4a6ab738acf748e43c20903e8f73a4701a0c751f3cda1bd30b293d",
+      "evidence": {
+        "full_name": "codysumpter-cloud/buddy-universal-agent-profile",
+        "archived": false,
+        "private": false,
+        "default_branch": "main",
+        "html_url": "https://github.com/codysumpter-cloud/buddy-universal-agent-profile",
+        "description": "Buddy Universal Agent Profile (BUAP) - portable agent behavior standard for the Prismtek/Buddy ecosystem"
+      },
+      "limitations": [
+        "This checks transport and recovery; it is not a model-quality benchmark.",
+        "A2A duplicate suppression is scoped to this running server; a restart requires external reconciliation."
+      ]
+    }
+  },
+  "completed_at": "2026-12-01T22:08:33.579107+00:00",
+  "status": "locally_verified",
+  "unit_and_integration_tests": 123,
+  "limitations": [
+    "Remote CI is recorded separately after pushing.",
+    "The live probe reads public GitHub metadata without GitHub credentials.",
+    "A2A replay and receiver accounting are process-local; disk restoration covers the sender mission.",
+    "Transport correctness does not measure model quality."
+  ],
+  "implementation_files_sha256": {
+    ".github/workflows/buap-a2a-bridge.yml": "5f7bf08710a236fc5ea02ff50e97759fa91e9fe568b32bbfb91fb1c2c45e0743",
+    ".github/workflows/buap-connected-execution.yml": "045b5ac8447141486ce4fcf1c76d3b9250e8d504458ff5676a85a30f0c8db19e",
+    ".github/workflows/buap-hermes-bridge.yml": "f5847df941fba39c58fcd09459a670634d54549d0270b56d75fd949aa6cd60d5",
+    "packages/buap-a2a-bridge/.gitignore": "108d2b818b63d1f2ffaefee13455961edf1544f49ccf847396de3e85eb5ad724",
+    "packages/buap-a2a-bridge/README.md": "66ae1589f519973ffa799d15f605c660cc91d77dfa9795c47c5b081399d23ab6",
+    "packages/buap-a2a-bridge/examples/file-check.mjs": "3ce97b98eba5d28c96aa25d59c6720c62464407ce38e766d9511681407f7e074",
+    "packages/buap-a2a-bridge/package-lock.json": "ca8cdb0af0a45073a7b4cef7f7de18d33d6af23666175f68ceaa5afb6d8bb417",
+    "packages/buap-a2a-bridge/package.json": "b1fd4c38cd602109e89b7a7e824b049254bb0f2ea580b90c39200d854fa2e4c9",
+    "packages/buap-a2a-bridge/src/index.mjs": "576da4bdb66356cbf9b87dd22c235a44a3d397dca5a912f637a95e74a38ae6f4",
+    "packages/buap-a2a-bridge/test/bridge.test.mjs": "114ec50855bd98770ae3574db7d724639d55b37cbd3367835e577ac5de987866",
+    "packages/buap-acp-agent/.gitignore": "e8bc935ce727f1809c792f4c5d26c5fc75ba2b7df7fc9390c56c8892f6a6007f",
+    "packages/buap-acp-agent/README.md": "34f8e85b0cda9ea71374d3a4089bee78c0784857048d59028df12abbb25e5225",
+    "packages/buap-acp-agent/docs/permissioned-actions-upgrade.md": "997922195c901bd5b692269c09858d961f20c8ca0d1ecba0672a5ef240a0d95c",
+    "packages/buap-acp-agent/examples/xcode-acp-env.example": "8aa0de8c9bb81a8815d85df1466827f2670e1b9fdebdeb9b5cac4f2b3ff33fce",
+    "packages/buap-acp-agent/package-lock.json": "962455bab70fdf96c906ac1e8dec0c7e43ea721643a3d9a5f9e3845fa3cb9a68",
+    "packages/buap-acp-agent/package.json": "fcbe1987394670f593418e868637dacf38360bb8b5074bf8cceaefe61bb08a4a",
+    "packages/buap-acp-agent/scripts/build-local-deps.mjs": "6576a2c16bbaf2239de8189eea81b9f31af89de627f1a7df25d2f4c9e35f8937",
+    "packages/buap-acp-agent/scripts/smoke.mjs": "10f94fab3919db1ac122031278a3a1825de097efd605be0f0a7ca27a5e811866",
+    "packages/buap-acp-agent/src/index.ts": "3dd6150084e273c36814a5f9024a7c6b6b7263dacaf792b7d9291ef0b689547a",
+    "packages/buap-acp-agent/src/mcp.ts": "1d2e5f4d2f250d805f8296cc4383535fea4cc498a33a57c6323426dc5a60dd04",
+    "packages/buap-acp-agent/src/runtime.ts": "ea880911d075e654af0413b2dfb1434dde3c9e14dc9992f603e218accfbc5dbc",
+    "packages/buap-acp-agent/tests/fixtures/mcp-fixture.mjs": "4febbd13eb7708dd59a760f02b471231131dfe9704c64e2f5c231b3e41a6bf48",
+    "packages/buap-acp-agent/tests/fixtures/mcp-stdio.mjs": "28dd3b9163f8febc10fdb0b4357411401d7d3a9937ffb5a9107ee0640a11f175",
+    "packages/buap-acp-agent/tests/fixtures/terminal-loop.mjs": "c0e2fe749ff3ec3bc746693af7a3a7f332afaf57d750662707d883e0ca783831",
+    "packages/buap-acp-agent/tests/mcp-lifecycle.test.mjs": "881183488c0f632ea2e45a5c46c0baf8262240642c8dedb0c290eb70b5befdcf",
+    "packages/buap-acp-agent/tests/mcp.test.mjs": "c601c6a3a235b0932d0094231ee17beb91d5ac0ba2602b9a12825cbd5aee568e",
+    "packages/buap-acp-agent/tests/permissioned-actions.acceptance.md": "58bb7dea0811d4a01e4f7d1fcc6ad0ce6442833c816aa02894d3854acdd8e3f7",
+    "packages/buap-acp-agent/tsconfig.json": "ee4c97e3de51cd8f4ea0a6ab89c4b9eb2deeca31a1f6a9533e4a03f9a5155422",
+    "packages/buap-apple-notes-reminders/README.md": "7601f1d1f95edb8cdd850bb9f85e9c88da80d4c2a809f0f182160d158ed677b5",
+    "packages/buap-apple-notes-reminders/package.json": "d2f2a40d7b6be1f428a2a5cfd8bf8fcd99f347ca3343b16d9a82a0b1d87022fd",
+    "packages/buap-apple-notes-reminders/scripts/smoke.mjs": "9a93a4a078f46d7f7ec7e33dfd47e4169729d21196b539cdb23f1711392db6ae",
+    "packages/buap-mission-control/README.md": "b0814517096fb7b555d9cfc95fac2e12bb14bcbb0c30e7b9f507ca23efdd42e1",
+    "packages/buap-mission-control/package.json": "cb702242ad71d7ca384222574df08fcb22f930663e5470ba9aeb3a569fc1ee2f",
+    "packages/buap-mission-control/src/doctor.mjs": "4def537fb749a224d2ccb462c1ca52493f6516609484092829bbbd96afcc2b2e",
+    "packages/buap-mission-control/src/file-store.mjs": "6d2ab425a2a3a43a2740746d8b9451c0aca3213ec5af784e9998f14e87d09120",
+    "packages/buap-mission-control/src/index.mjs": "b19dad3dada8265419548fdf99f416454e65a20fd9d2e0137d767aa16a09d947",
+    "packages/buap-mission-control/test/doctor.test.mjs": "bf387e934f399759c9e7577d4b13665f89ecaf0f6611e20544e0c12ec8442d5c",
+    "packages/buap-mission-control/test/file-store.test.mjs": "af660e0cfb886b0d6914e9c463f564aff51a6ffc6d71c2d27f9716584f1dfdbb",
+    "packages/buap-mission-control/test/mission.test.mjs": "8dfa4711240d4cde8ab0e645f9e3cea5f56c54c04623b7bfdc8fc0e55d9b0a05",
+    "scripts/buap-connected-smoke.mjs": "50d3a473271c3b21467fea23d99591073053154f2ba287f9801db49edd113d0b"
+  }
+}

@@ -2,6 +2,34 @@
 
 All notable BUAP changes should be documented here.
 
+## 2026-12-01 — Connected execution and recoverable missions
+
+### Added
+
+- Permissioned MCP tool discovery and invocation in the ACP agent using the
+  official TypeScript SDK, with stdio and Streamable HTTP transports.
+- An optional authenticated A2A bridge using the official JavaScript SDK,
+  receiving-host policy checks, evidence-gated results and bounded duplicate
+  request suppression.
+- Optional atomic mission file storage with revision checks, paired-state
+  validation and explicit capability re-probing after recovery.
+- A connected smoke test through A2A, ACP, the bundled GitHub MCP server and
+  durable mission recovery, including an opt-in public GitHub read.
+
+### Fixed
+
+- Queued mission work remains discoverable after an agent is paused and resumed.
+- Restored missions require matching reservations and completion evidence in both
+  directions.
+- Failed work keeps unknown usage pending instead of silently refunding its
+  reservation; measured usage can be reconciled with evidence.
+- The portable ACP agent installs on Linux without `--force`; its Apple helper
+  remains protected by macOS execution guards.
+
+The core policy packages remain dependency-free. Protocol SDKs are isolated in
+the optional runtime adapters; no external runtime is installed or enabled by
+loading BUAP instructions.
+
 ## Unreleased - v1.1 full upgrades
 
 ### Added

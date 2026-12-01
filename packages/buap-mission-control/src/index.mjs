@@ -20,6 +20,18 @@ function nonempty(v) { return typeof v === "string" && v.trim().length > 0 && v.
 function nat(v) { return Number.isSafeInteger(v) && v >= 0; }
 function arrayUnique(v) { return Array.isArray(v) && new Set(v).size === v.length; }
 function taskOf(runtime, id) { return runtime.snapshot().tasks.find(t => t.id === id) ?? null; }
+function recordObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+function ownValue(value, key) { return Object.hasOwn(value, key) ? value[key] : undefined; }
+function validUsage(value) { return recordObject(value) && nat(value.tokens) && nat(value.cost_cents); }
+function validateTimestamp(now) { if (Number.isNaN(new Date(now).getTime())) throw new Error("invalid mission timestamp"); }
+function validReceipt(receipt, step) {
+  return recordObject(receipt) && receipt.task_id === step.id && nonempty(receipt.result_ref) &&
+    Array.isArray(receipt.checks) && receipt.checks.length === step.checks.length &&
+    new Set(receipt.checks.map(c => c?.name)).size === step.checks.length &&
+    receipt.checks.every(c => step.checks.includes(c?.name) && c.status === "pass" && nonempty(c.evidence_ref)) &&
+    validUsage(receipt.usage) && arrayUnique(receipt.source_refs) && receipt.source_refs.length <= 32 &&
+    receipt.source_refs.every(nonempty);
+}
 
 export function validateMission(manifest) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) || !STEP_ID.test(manifest.id || "")) {
@@ -117,6 +129,8 @@ export class MissionControl {
       spent: { tokens: 0, cost_cents: 0 },
       reservations: {},
       receipts: {},
+      failures: {},
+      pending_usage: {},
       audit: [], anchor: ZERO,
     };
     if (snapshot) this.restore(snapshot);
@@ -138,12 +152,12 @@ export class MissionControl {
   }
 
   ready() {
-    return this.manifest.steps.filter(s => this.status(s.id) === "pending" &&
-      s.depends_on.every(dep => this.status(dep) === "completed")).map(s => s.id);
+    return this.manifest.steps.filter(s => ["pending", "queued"].includes(this.status(s.id)) &&
+      s.depends_on.every(dep => this.status(dep) === "completed" && this.state.receipts[dep])).map(s => s.id);
   }
 
   remainingBudget() {
-    const reservations = Object.values(this.state.reservations).reduce(
+    const reservations = [...Object.values(this.state.reservations), ...Object.values(this.state.pending_usage)].reduce(
       (a, b) => ({ tokens: a.tokens + b.tokens, cost_cents: a.cost_cents + b.cost_cents }),
       { tokens: 0, cost_cents: 0 });
     return {
@@ -154,11 +168,16 @@ export class MissionControl {
 
   /** Does NOT spawn a process or execute the action. Caller must run host tools separately. */
   begin(id, { now = new Date(), preapproved = false } = {}) {
+    validateTimestamp(now);
+    this.assertConsistent();
     const step = this.step(id);
     const existing = taskOf(this.runtime, this.taskKey(id));
     if (existing && existing.status !== "queued") return { started: false, decision: "already_claimed" };
     if (!step.depends_on.every(dep => this.status(dep) === "completed")) {
       return { started: false, decision: "waiting_dependencies" };
+    }
+    if (Object.keys(this.state.pending_usage).length) {
+      return { started: false, decision: "usage_reconciliation_required", steps: Object.keys(this.state.pending_usage) };
     }
     const caps = this.runtime.capabilityReport().connected;
     const missing = step.capabilities.filter(c => !caps.includes(c));
@@ -183,6 +202,7 @@ export class MissionControl {
 
   /** Completion requires source-backed receipts and every declared check. */
   complete(id, { result_ref, checks, usage, sources = [], now = new Date() } = {}) {
+    validateTimestamp(now);
     const step = this.step(id);
     if (this.status(id) !== "in_progress" || !this.state.reservations[id]) throw new Error("mission task not in progress");
     if (!nonempty(result_ref) || !Array.isArray(checks) ||
@@ -192,7 +212,7 @@ export class MissionControl {
         c.status !== "pass" || !nonempty(c?.evidence_ref))) {
       throw new Error("mission completion requires passing named checks with evidence");
     }
-    if (!usage || !nat(usage.tokens) || !nat(usage.cost_cents) ||
+    if (!validUsage(usage) ||
       !arrayUnique(sources) || sources.some(s => !nonempty(s)) || sources.length > 32) {
       throw new Error("mission requires measured bounded usage and source references");
     }
@@ -210,14 +230,104 @@ export class MissionControl {
     return clone(receipt);
   }
 
-  fail(id, { reason, now = new Date() } = {}) {
+  fail(id, { reason, usage, now = new Date() } = {}) {
+    validateTimestamp(now);
     this.step(id);
     if (this.status(id) !== "in_progress" || !this.state.reservations[id]) throw new Error("mission task not in progress");
     if (!nonempty(reason)) throw new Error("mission failure requires a reason");
+    if (usage !== undefined && !validUsage(usage)) throw new Error("invalid failure usage");
+    if (usage && (!nat(this.state.spent.tokens + usage.tokens) || !nat(this.state.spent.cost_cents + usage.cost_cents))) {
+      throw new Error("mission usage exceeds safe integer bound");
+    }
     const task = this.runtime.failTask(this.taskKey(id), reason, { now });
+    this.state.failures[id] = { task_id: id, reason, usage: usage ? clone(usage) : null, evidence_ref: null };
+    if (usage) {
+      this.state.spent.tokens += usage.tokens;
+      this.state.spent.cost_cents += usage.cost_cents;
+    } else {
+      // A failed provider call may still cost money. Preserve its reservation
+      // until the host reconciles actual usage; never report unknown as zero.
+      this.state.pending_usage[id] = clone(this.state.reservations[id]);
+    }
     delete this.state.reservations[id];
-    this.record("mission.failed", id, { reason_code: reason });
+    this.record("mission.failed", id, { reason_code: reason, usage: usage ? clone(usage) : null });
     return task;
+  }
+
+  reconcileFailureUsage(id, { usage, evidence_ref } = {}) {
+    this.step(id);
+    if (!this.state.pending_usage[id] || this.status(id) !== "failed") throw new Error("failure usage is not pending");
+    if (!validUsage(usage) || !nonempty(evidence_ref)) throw new Error("failure reconciliation requires measured usage and evidence");
+    if (!nat(this.state.spent.tokens + usage.tokens) || !nat(this.state.spent.cost_cents + usage.cost_cents)) {
+      throw new Error("mission usage exceeds safe integer bound");
+    }
+    this.state.spent.tokens += usage.tokens;
+    this.state.spent.cost_cents += usage.cost_cents;
+    Object.assign(this.state.failures[id], { usage: clone(usage), evidence_ref });
+    delete this.state.pending_usage[id];
+    this.record("mission.failure_usage_reconciled", id, { usage: clone(usage), evidence_ref });
+    return clone(this.state.failures[id]);
+  }
+
+  /** Validate both directions of the runtime/mission relationship before IO. */
+  assertConsistent(state = this.state) {
+    if (!validUsage(state.spent) ||
+        ![state.reservations, state.receipts, state.failures, state.pending_usage].every(recordObject)) {
+      throw new Error("invalid mission accounting state");
+    }
+    const tasks = this.runtime.snapshot().tasks;
+    if (!Array.isArray(tasks) || tasks.some(t => !recordObject(t) || !nonempty(t.id)) ||
+        new Set(tasks.map(t => t.id)).size !== tasks.length) throw new Error("invalid agent runtime tasks");
+    const ids = new Set(this.manifest.steps.map(s => s.id));
+    for (const values of [state.reservations, state.receipts, state.failures, state.pending_usage]) {
+      if (Object.keys(values).some(id => !ids.has(id))) throw new Error("unknown mission accounting step");
+    }
+    let tokens = 0, cost = 0;
+    const reserved = [...Object.values(state.reservations), ...Object.values(state.pending_usage)];
+    if (reserved.some(value => !validUsage(value)) ||
+        !nat(reserved.reduce((sum, value) => sum + value.tokens, 0)) ||
+        !nat(reserved.reduce((sum, value) => sum + value.cost_cents, 0)) ||
+        Object.keys(state.reservations).length > this.manifest.budget.max_parallel) {
+      throw new Error("invalid mission reservations");
+    }
+    for (const step of this.manifest.steps) {
+      const task = tasks.find(t => t.id === this.taskKey(step.id));
+      const reservation = ownValue(state.reservations, step.id);
+      const receipt = ownValue(state.receipts, step.id);
+      const failure = ownValue(state.failures, step.id);
+      const pending = ownValue(state.pending_usage, step.id);
+      if (task && (!["queued", "in_progress", "completed", "failed", "cancelled"].includes(task.status) ||
+          task.action !== step.action || task.title !== step.title)) throw new Error("mission task does not match manifest");
+      if ((task?.status === "in_progress") !== Boolean(reservation) ||
+          (reservation && (!validUsage(reservation) || reservation.tokens !== step.estimated_tokens ||
+            reservation.cost_cents !== step.estimated_cost_cents))) throw new Error("mission reservations do not match agent runtime");
+      if ((task?.status === "completed") !== Boolean(receipt) ||
+          (receipt && (!validReceipt(receipt, step) || task.result_ref !== receipt.result_ref))) {
+        throw new Error("mission receipts do not match agent runtime");
+      }
+      if ((task?.status === "failed") !== Boolean(failure) ||
+          (failure && (!recordObject(failure) || failure.task_id !== step.id || !nonempty(failure.reason) ||
+            task.error !== failure.reason || (failure.usage !== null && !validUsage(failure.usage))))) {
+        throw new Error("mission failure accounting does not match agent runtime");
+      }
+      if (Boolean(pending) !== Boolean(failure && failure.usage === null) ||
+          (pending && (!validUsage(pending) || pending.tokens !== step.estimated_tokens || pending.cost_cents !== step.estimated_cost_cents))) {
+        throw new Error("mission pending usage does not match failure");
+      }
+      for (const usage of [receipt?.usage, failure?.usage].filter(Boolean)) {
+        tokens += usage.tokens;
+        cost += usage.cost_cents;
+      }
+      if (task && ["in_progress", "completed", "failed"].includes(task.status) &&
+          step.depends_on.some(dep => !state.receipts[dep] ||
+            tasks.find(t => t.id === this.taskKey(dep))?.status !== "completed")) {
+        throw new Error("mission task has an unverified dependency");
+      }
+    }
+    if (!nat(tokens) || !nat(cost) || tokens !== state.spent.tokens || cost !== state.spent.cost_cents) {
+      throw new Error("mission spent usage does not match receipts");
+    }
+    return true;
   }
 
   record(kind, stepId, payload) {
@@ -248,25 +358,30 @@ export class MissionControl {
     if (!nat(snapshot.spent?.tokens) || !nat(snapshot.spent?.cost_cents) ||
       !Array.isArray(snapshot.audit) || snapshot.audit.length > 256 ||
       !/^[a-f0-9]{64}$/.test(snapshot.anchor || "") ||
-      !snapshot.reservations || typeof snapshot.reservations !== "object" ||
-      !snapshot.receipts || typeof snapshot.receipts !== "object") throw new Error("invalid mission snapshot");
+      !recordObject(snapshot.reservations) || !recordObject(snapshot.receipts)) throw new Error("invalid mission snapshot");
     let prev = snapshot.anchor;
+    let seq = null;
     for (const event of snapshot.audit) {
       const { hash: actual, ...body } = event;
-      if (body.prev !== prev || actual !== hash(body)) throw new Error("mission audit integrity check failed");
+      if (!Number.isSafeInteger(body.seq) || body.seq < 1 || (seq !== null && body.seq !== seq + 1) ||
+          body.prev !== prev || actual !== hash(body)) throw new Error("mission audit integrity check failed");
       prev = actual;
+      seq = body.seq;
     }
-    for (const [id, value] of Object.entries(snapshot.reservations)) {
-      if (!this.manifest.steps.some(s => s.id === id) ||
-        this.status(id) !== "in_progress" || !nat(value.tokens) || !nat(value.cost_cents)) {
-        throw new Error("mission reservations do not match agent runtime");
+    // Old v1 snapshots did not account for failed work. Keep them readable,
+    // but require usage reconciliation rather than treating failure as free.
+    if (!Object.hasOwn(snapshot, "failures") && !Object.hasOwn(snapshot, "pending_usage")) {
+      snapshot.failures = {};
+      snapshot.pending_usage = {};
+      for (const step of this.manifest.steps) {
+        const task = taskOf(this.runtime, this.taskKey(step.id));
+        if (task?.status === "failed") {
+          snapshot.failures[step.id] = { task_id: step.id, reason: task.error, usage: null, evidence_ref: null };
+          snapshot.pending_usage[step.id] = { tokens: step.estimated_tokens, cost_cents: step.estimated_cost_cents };
+        }
       }
     }
-    for (const id of Object.keys(snapshot.receipts)) {
-      if (!this.manifest.steps.some(s => s.id === id) || this.status(id) !== "completed") {
-        throw new Error("mission receipts do not match agent runtime");
-      }
-    }
+    this.assertConsistent(snapshot);
     this.state = clone(snapshot);
     return this.snapshot();
   }
@@ -280,6 +395,8 @@ export class MissionControl {
       remaining: this.remainingBudget(),
       steps: this.manifest.steps.map(s => ({ id: s.id, status: this.status(s.id), dependencies: clone(s.depends_on) })),
       receipts: Object.keys(this.state.receipts),
+      failures: clone(this.state.failures),
+      pending_usage: clone(this.state.pending_usage),
       audit_head: this.state.audit.at(-1)?.hash ?? this.state.anchor,
     };
   }

@@ -2,7 +2,7 @@
 // Smoke test for the Apple Notes/Reminders package.
 //
 // Tiers (each safer-by-default):
-//   non-macOS                         -> skip cleanly (exit 0)
+//   non-macOS                         -> verify all action guards (no process launch)
 //   macOS, no flags                   -> structural check only (no app access)
 //   macOS, BUAP_APPLE_SMOKE_LIVE=1    -> live READ: listNotes() + listReminders()
 //                                        (triggers macOS automation permission prompts)
@@ -18,17 +18,13 @@ import {
   createReminder,
   isSupported
 } from "../dist/index.js";
+import { rejects } from "node:assert/strict";
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-if (process.platform !== "darwin") {
-  console.log(`SKIP: Apple Notes/Reminders is macOS-only (platform=${process.platform}).`);
-  process.exit(0);
-}
-
-// Structural checks always run on macOS.
+// Structural checks run on every supported Node host.
 for (const [name, fn] of [
   ["listNotes", listNotes],
   ["createNote", createNote],
@@ -37,6 +33,15 @@ for (const [name, fn] of [
   ["isSupported", isSupported]
 ]) {
   assert(typeof fn === "function", `${name} should be exported as a function`);
+}
+if (process.platform !== "darwin") {
+  assert(isSupported() === false, "Apple execution must stay unavailable outside macOS");
+  for (const action of [() => listNotes(1), () => createNote("Guard check", "Never written"),
+    () => listReminders(), () => createReminder("Never written")]) {
+    await rejects(action, /macOS-only/);
+  }
+  console.log(`BUAP apple-notes-reminders smoke passed: portable import and four macOS execution guards (${process.platform}).`);
+  process.exit(0);
 }
 assert(isSupported() === true, "isSupported() should be true on macOS");
 

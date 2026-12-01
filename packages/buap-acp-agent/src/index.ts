@@ -18,7 +18,7 @@ import {
 const PROTOCOL_VERSION = 1;
 const AGENT_NAME = "buap-acp-agent";
 const AGENT_TITLE = "Buddy Universal Agent Profile";
-const AGENT_VERSION = "0.2.0";
+const AGENT_VERSION = "0.4.0";
 
 const REQUIRED_BUAP_FILES = [
   "XCODE_ACP_BUAP.md",
@@ -49,6 +49,7 @@ const pendingClientRequests = new Map<
     resolve(value: unknown): void;
     reject(error: Error): void;
     timeout: NodeJS.Timeout;
+    cleanup(): void;
   }
 >();
 
@@ -63,7 +64,10 @@ function buildClientBridge(session: SessionState): AcpClientBridge {
       sendSessionUpdate(sessionId, update);
     },
     async requestClient(method, params) {
-      return requestClient(method, params, session.sessionId);
+      // Reconcile an already-dispatched create so its returned ID can be killed
+      // and released. Cleanup must still reach the host after prompt cancellation.
+      const reconcileOrCleanup = ["terminal/create", "terminal/kill", "terminal/release"].includes(method);
+      return requestClient(method, params, session.sessionId, reconcileOrCleanup ? undefined : session.activePrompt?.signal);
     }
   };
 }
@@ -203,7 +207,7 @@ function applyPersonalizationCommand(
   current: PersonalizationState,
   profilePack: ProfilePack
 ): PersonalizationState | null {
-  if (!text.toLowerCase().includes("/buap personalize")) return null;
+  if (!/^\/buap personalize(?:\s|$)/i.test(text.trim())) return null;
 
   const values = parseKeyValues(text);
   const userDisplayName = values.user || current.user_display_name;
@@ -366,11 +370,11 @@ async function renderPromptResponse(
     };
   }
 
-  if (text.trim().toLowerCase().includes("/buap profiles")) {
+  if (/^\/buap profiles(?:\s|$)/i.test(text.trim())) {
     return { state, response: renderProfileList(profilePack) };
   }
 
-  if (!hasFirstRunNames(state) && !text.trim().toLowerCase().includes("/buap help")) {
+  if (!hasFirstRunNames(state) && !/^\/buap help(?:\s|$)/i.test(text.trim())) {
     return { state, response: renderFirstRun(profilePack) };
   }
 
@@ -394,17 +398,27 @@ function send(message: unknown): void {
   process.stdout.write(JSON.stringify(message) + "\n");
 }
 
-function requestClient(method: string, params: Record<string, unknown>, sessionId: string): Promise<unknown> {
+function requestClient(method: string, params: Record<string, unknown>, sessionId: string, signal?: AbortSignal): Promise<unknown> {
   const id = `client_${nextClientRequestId++}`;
   const timeoutMs = Number(process.env.BUAP_CLIENT_REQUEST_TIMEOUT_MS || 300000);
 
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error("ACP prompt cancelled.")); return; }
+    const cleanup = () => signal?.removeEventListener("abort", cancel);
+    const cancel = () => {
+      clearTimeout(timeout);
+      pendingClientRequests.delete(id);
+      cleanup();
+      reject(new Error("ACP prompt cancelled."));
+    };
     const timeout = setTimeout(() => {
       pendingClientRequests.delete(id);
+      cleanup();
       reject(new Error(`ACP client method "${method}" timed out for session ${sessionId}.`));
     }, timeoutMs);
 
-    pendingClientRequests.set(id, { resolve, reject, timeout });
+    signal?.addEventListener("abort", cancel, { once: true });
+    pendingClientRequests.set(id, { resolve, reject, timeout, cleanup });
     send({ jsonrpc: "2.0", id, method, params });
   });
 }
@@ -416,6 +430,7 @@ function handleClientResponse(message: JsonRpcMessage): boolean {
 
   pendingClientRequests.delete(message.id);
   clearTimeout(pending.timeout);
+  pending.cleanup();
 
   if (message.error) {
     pending.reject(
@@ -469,6 +484,7 @@ async function handleMessage(
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
           loadSession: false,
+          mcpCapabilities: { http: true, sse: false },
           promptCapabilities: {
             embeddedContext: true
           },
@@ -516,12 +532,14 @@ async function handleMessage(
 
     case "session/close": {
       const sessionId = String(message.params?.sessionId ?? "");
+      sessions.get(sessionId)?.activePrompt?.abort();
       sessions.delete(sessionId);
       sendResponse(message.id, {});
       return;
     }
 
     case "session/cancel": {
+      sessions.get(String(message.params?.sessionId ?? ""))?.activePrompt?.abort();
       sendResponse(message.id, { stopReason: "cancelled" });
       return;
     }
@@ -533,6 +551,14 @@ async function handleMessage(
         sendError(message.id, -32001, `Unknown ACP session: ${sessionId}`);
         return;
       }
+      if (session.activePrompt) {
+        sendError(message.id, -32003, "An ACP prompt is already active in this session.");
+        return;
+      }
+      const promptController = new AbortController();
+      session.activePrompt = promptController;
+
+      try {
 
       const promptText = extractTextContent(message.params?.prompt);
       const messageId = `msg_${crypto.randomBytes(6).toString("hex")}`;
@@ -581,7 +607,16 @@ async function handleMessage(
         }
       });
 
-      sendResponse(message.id, { stopReason: "end_turn" });
+      sendResponse(message.id, { stopReason: promptController.signal.aborted ? "cancelled" : "end_turn" });
+      } catch (error) {
+        if (promptController.signal.aborted) {
+          sendResponse(message.id, { stopReason: "cancelled" });
+        } else {
+          throw error;
+        }
+      } finally {
+        if (session.activePrompt === promptController) delete session.activePrompt;
+      }
       return;
     }
 
@@ -611,6 +646,10 @@ async function main(): Promise<void> {
   const buap = await loadBuap();
   const personalization = { value: await loadPersonalization(buap.profilePack) };
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+  rl.on("close", () => {
+    for (const session of sessions.values()) session.activePrompt?.abort();
+  });
 
   process.stderr.write(`${AGENT_NAME} ready; repo=${buap.repoRoot}\n`);
 

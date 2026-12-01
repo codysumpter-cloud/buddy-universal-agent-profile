@@ -2,7 +2,7 @@
 
 Local stdio Agent Client Protocol server for loading BUAP into Xcode or any ACP-compatible editor/client.
 
-This package now implements the next ACP permissioned actions upgrade on top of the guarded Buddy runtime layer: ACP session lifecycle, BUAP loading, Buddy/Lil Buddy personalization, workspace-safe file reads, patch proposals, permission-gated editor-mediated writes, permission-gated terminal runs, read-only Git helpers, MCP context reporting, slash command advertisement after `session/new`, and an optional OpenAI-compatible model backend.
+This package now implements the next ACP permissioned actions upgrade on top of the guarded Buddy runtime layer: ACP session lifecycle, BUAP loading, Buddy/Lil Buddy personalization, workspace-safe file reads, patch proposals, permission-gated editor-mediated writes, permission-gated terminal runs, read-only Git helpers, permission-gated MCP discovery and tool invocation, slash command advertisement after `session/new`, and an optional OpenAI-compatible model backend.
 
 ## Hermes runtime backend
 
@@ -10,7 +10,7 @@ This ACP agent now supports **`BUAP_MODEL_BACKEND=hermes`** (authenticated API s
 
 Set `BUAP_HERMES_BASE_URL=http://127.0.0.1:8642/v1`, `BUAP_HERMES_API_KEY` (matching Hermes `API_SERVER_KEY`) and `BUAP_HERMES_MODEL_NAME=hermes-agent`. Then `/buap hermes status` for a no-network configuration inventory and `/buap hermes probe` for read-only authenticated model detection. For host capability coverage, risks and setup, see [../../docs/hermes-parity-and-runtime.md](../../docs/hermes-parity-and-runtime.md).
 
-On Linux CI, the unrelated `@prismtek/buap-apple-notes-reminders` package is tagged macOS-only; the bridge smoke workflow uses `npm install --force --ignore-scripts` only for cross-platform compilation, not for production installation or Apple automation.
+The Apple helper can be imported and built on every supported platform. Its action methods still reject non-macOS hosts before invoking Apple automation.
 
 ## Start here
 
@@ -98,12 +98,13 @@ Codex pet hatching:
   - `/buap hatch-pet profile="lil-buddy" name="Lil Buddy"` — prepare a Codex-host hatch-pet handoff from the active Lil Buddy worker profile
   - `/buap hatch-pet verify name="Buddy"` — verify generated pet files after the host skill runs
   - `/buap mcp`
-  - `/buap mcp invoke server="..." tool="..." payload="..."` (blocked planning response)
+  - `/buap mcp tools server="..."` (permission-gated live tool discovery)
+  - `/buap mcp invoke server="..." tool="..." payload='{"key":"value"}'` (permission-gated real tool call)
 
 ## ACP surfaces wired by the upgrade
 
-- `session/update` `tool_call` / `tool_call_update` for `/buap apply` and `/buap run`.
-- `session/request_permission` before every file write or terminal command.
+- `session/update` `tool_call` / `tool_call_update` for file, terminal and MCP operations.
+- `session/request_permission` before every file write, terminal command, MCP connection or tool call.
 - `fs/read_text_file` (when advertised by the client) for `/buap read` and `/buap patch`.
 - `fs/write_text_file` (when advertised by the client) for `/buap apply`. Workspace file writes never use Node `fs.writeFile`.
 - `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/release` (when advertised by the client) for `/buap run`. Uses `command` + `args[]`, never `sh -c`.
@@ -113,25 +114,52 @@ Codex pet hatching:
 
 `/buap apply` refuses unless `clientCapabilities.fs.writeTextFile === true`. `/buap run` refuses unless `clientCapabilities.terminal === true`. Both still appear in `available_commands_update` so editors can advertise them, but the command handlers return a clearly worded blocked response when the capability is missing and point to `/buap patch` (for apply) or the current git/smoke commands (for run) as safe fallbacks.
 
-## MCP policy
+## MCP tools: real execution
 
-`/buap mcp invoke` does not call any MCP tool. The blocked Lil Buddy report lists:
+The client uses the official [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk/releases/tag/v2.4.0), pinned to `@modelcontextprotocol/client@2.4.0` (Apache-2.0, Node 20+). SDK code is a dependency, not vendored. Stdio and Streamable HTTP are supported; the ordinary 2025 handshake preserves compatibility with the existing BUAP GitHub server and other 2025 MCP servers. Modern-only 2026 transports, legacy SSE, interactive OAuth, server-requested sampling and elicitation are not enabled.
 
-- requested server, tool, and payload;
-- available session MCP server config;
-- reason it is blocked ("MCP-over-ACP transport and permission policy are not implemented in this agent.");
-- next implementation requirement.
+The ACP client registers servers in `session/new.mcpServers`. Stdio entries use an **absolute executable path**, an argument array and an `env` name/value array. HTTP entries use `type: "http"`, a URL and a `headers` name/value array. Credentials belong in that client-owned configuration. Prompts can select registered names; they cannot supply new endpoints, commands, environment values or headers.
+
+```json
+{
+  "name": "buap-github",
+  "command": "/absolute/path/to/node",
+  "args": ["/absolute/path/to/buddy-universal-agent-profile/plugins/buap/mcp/github/server.mjs"],
+  "env": [{ "name": "BUAP_GITHUB_REPOS", "value": "codysumpter-cloud/buddy-universal-agent-profile" }]
+}
+```
+
+```text
+/buap mcp
+/buap mcp tools server="buap-github"
+/buap mcp invoke server="buap-github" tool="buap_github_health" payload='{}'
+/buap mcp invoke server="buap-github" tool="buap_github_repo" payload='{"repo":"codysumpter-cloud/buddy-universal-agent-profile"}'
+```
+
+Use single quotes around JSON payloads, or escape inner JSON quotes when using double quotes. The `buap_github_repo` call performs a public network read; the health call reads configuration without contacting GitHub.
+
+Each discovery/invocation asks for **allow once** before any process starts or network connection is opened. After approval, the client connects, discovers the real tool catalog, and invokes the exact named tool once. Tool annotations never bypass permission. No automatic tool retry, OAuth prompt, subprocess shell or general host environment inheritance occurs. The SDK inherits its small base environment plus explicitly registered variables. Remote URLs require HTTPS; loopback HTTP supports local servers. Redirects are rejected, so configured credentials stay at the registered endpoint.
+
+`/buap mcp` shows names, transport, executable path or origin, argument count and environment/header **names**, without connecting or printing credential values. Returned data and permission previews scrub recognizable configured credentials, including Bearer token fragments and sensitive URL parameters, while preserving ordinary config values such as repository names. This is defense in depth, not a sandbox or protection against an approved malicious server encoding secrets; the host must trust the server program it approves.
+
+Results are JSON with `status`, `server`, `operation`, optional `tool`, the MCP `result`, and a BUAP `tool_confirmation` receipt. `isError: true`, empty tool results, transport errors and invalid responses produce `failed`, never a success claim. The receipt confirms the observed server response; downstream external state still needs independent verification when relevant.
+
+The operation deadline defaults to 30 seconds (`BUAP_MCP_TIMEOUT_MS`, 1–120000 ms). Payloads are limited to 64 KiB, received messages to 1 MiB, and discovery to eight pages / 512 tools. Transports close after every operation, with bounded cleanup. `session/cancel` and `session/close` abort active MCP work and pending permission requests. A late permission response cannot start work after cancellation. Concurrent prompts within the same ACP session are rejected. Cancellation or a timeout after dispatch reports `execution_unknown: true`: a remote side effect may already have happened and must be reconciled before retrying.
+
+The lower-level exports in `dist/mcp.js` are useful to host adapters: `resolveMcpServer`, `parseMcpCommand`, `describeMcpServer`, and `executeMcpOperation`. The transport primitive does not authorize; normal callers should use `handleRuntimeCommand` so ACP permission remains enforced.
 
 ## Local setup
 
 From this package folder:
 
 ```bash
-npm install
+npm ci --ignore-scripts
+npm test
 npm run smoke
-npm run build
 npm run smoke:launch
 ```
+
+The build compiles the three source-owned local TypeScript helpers with the locked ACP toolchain. `npm ci --ignore-scripts` works on Linux and macOS; importing the Apple helper does not execute Apple automation.
 
 Run the agent directly:
 
@@ -163,6 +191,7 @@ BUAP_MAX_READ_BYTES=20000
 BUAP_GIT_TIMEOUT_MS=10000
 BUAP_TERMINAL_OUTPUT_LIMIT=1048576
 BUAP_CLIENT_REQUEST_TIMEOUT_MS=300000
+BUAP_MCP_TIMEOUT_MS=30000
 KNOWLEDGE_VAULT_PATH=/absolute/path/to/knowledge-vault
 ```
 
@@ -205,4 +234,9 @@ Use `/buap profiles` to list available BMO council profiles.
 - `/buap add-note` and `/buap add-reminder` are **macOS only** and call `session/request_permission` before creating anything; without an ACP permission channel they refuse. See `../../docs/apple-notes-reminders.md`.
 - `/buap hatch-pet` does not generate pets directly. It requires confirmed BUAP personalization, returns a Codex-host `$hatch-pet` prompt, and provides `/buap hatch-pet verify name="..."` for artifact checks. See `../../docs/hatch-pet-integration.md`.
 - Git helpers are read-only `status` and `diff` commands.
-- MCP server configs passed by the ACP client are reported; `/buap mcp invoke` returns a blocked planning response until ACP/MCP capability and permission handling is implemented.
+- MCP execution is restricted to session registrations and per-operation ACP permission; status reports never include raw server credentials.
+
+
+## Verification
+
+`npm test` builds the package and runs real local SDK servers over stdio and HTTP. Tests verify checksum computation, allow-once and deny behavior, zero connections before permission, response limits, credentials, redirects, timeout/cancellation, child cleanup, and compatibility with the repository's existing GitHub MCP server. Separate tests launch the actual ACP executable and exercise command advertisement, invocation, concurrent-prompt rejection, cancellation and session-close behavior. No model, paid API, external MCP account or Apple account is needed.

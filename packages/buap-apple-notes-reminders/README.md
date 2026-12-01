@@ -3,8 +3,11 @@
 macOS-only helper that lets BUAP agents list and create Apple **Notes** and
 **Reminders** through `osascript` / AppleScript.
 
-> **macOS only.** Every function throws a clear error on non-macOS platforms (no
-> `osascript`). CI on Linux skips it.
+Apple actions require macOS. The package can be installed and imported on other
+platforms so its portable ACP parent does not require an installation override.
+`isSupported()` returns false there, and every Apple action rejects before
+starting `osascript`. The default smoke verifies those guards on Linux and
+Windows; on macOS it checks structure without accessing applications.
 
 ## API
 

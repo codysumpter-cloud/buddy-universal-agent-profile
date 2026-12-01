@@ -65,6 +65,7 @@ const runtimeMarkers = [
   "hatch-pet verify",
   "/buap mcp",
   "/buap mcp invoke",
+  "/buap mcp tools",
   "@prismtek/buap-knowledge-vault",
   "session/request_permission",
   "fs/write_text_file",
@@ -152,7 +153,8 @@ const advertised = [
   "buap search-vault",
   "buap hatch-pet",
   "buap mcp",
-  "buap mcp invoke"
+  "buap mcp invoke",
+  "buap mcp tools"
 ];
 const advertisedNames = (JSON.stringify(availableCommandsSnapshot(distRuntime)));
 if (advertisedNames === "[]") {
