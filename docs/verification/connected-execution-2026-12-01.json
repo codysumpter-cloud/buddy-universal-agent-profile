@@ -433,5 +433,97 @@
     "packages/buap-mission-control/test/file-store.test.mjs": "af660e0cfb886b0d6914e9c463f564aff51a6ffc6d71c2d27f9716584f1dfdbb",
     "packages/buap-mission-control/test/mission.test.mjs": "8dfa4711240d4cde8ab0e645f9e3cea5f56c54c04623b7bfdc8fc0e55d9b0a05",
     "scripts/buap-connected-smoke.mjs": "50d3a473271c3b21467fea23d99591073053154f2ba287f9801db49edd113d0b"
+  },
+  "initial_verification_tree": "e4ea4c521189fff9716d193a48aec85f210e8a4d",
+  "ci_install_followup": {
+    "status": "locally_verified",
+    "checked_at": "2026-12-01T22:16:22.204681+00:00",
+    "observed_failure": "https://github.com/codysumpter-cloud/buddy-universal-agent-profile/actions/runs/46757088417/job/143035486718",
+    "description": "Remove premature prepare lifecycle hooks from three private file dependencies; ACP prebuild remains the explicit locked compiler/build sequence.",
+    "runtime": {
+      "node": "v22.23.5",
+      "npm": "10.9.9"
+    },
+    "no_global_tsc": true,
+    "helper_build_outputs_absent_after_install": true,
+    "baseline": {
+      "commit": "b888f4a41ce2ee1425324b70f66f1c9c845e8691",
+      "command": [
+        "npm",
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "working_directory": "packages/buap-acp-agent",
+      "exit_code": 127,
+      "output_sha256": "c0ba87aa1adb0b28c3cac360503720f0ff158d50f09ad16614a79f0bea7303b8"
+    },
+    "implementation_files_sha256": {
+      "packages/buap-knowledge-vault/package.json": "d05b6cf0050e55a84bea5e2fe8f93d59df074b24b9122135ab5aad408e992872",
+      "packages/buap-apple-notes-reminders/package.json": "f26707221d14eca380d3a2764016364d7a771df16e96a6731c7360f9bf4cccb1",
+      "packages/buap-hatch-pet/package.json": "f28ff91d97dc4c66b9fd32dd46883d5545b0d944f4686eb61900a7aaabad32e4",
+      "packages/buap-acp-agent/README.md": "16eee9f61ba21c1f9881d75676f846db2cbeec4246efeabda5d0227802aafdcd"
+    },
+    "checks": [
+      {
+        "name": "fixed-install",
+        "command": [
+          "npm",
+          "ci",
+          "--ignore-scripts",
+          "--no-audit",
+          "--no-fund"
+        ],
+        "working_directory": "packages/buap-acp-agent",
+        "exit_code": 0,
+        "output_sha256": "f7af88142d77ea978b4ade8ab55a2e014485b6c228bedc88edbc0c78db5ff68e"
+      },
+      {
+        "name": "fixed-tests",
+        "command": [
+          "npm",
+          "test"
+        ],
+        "working_directory": "packages/buap-acp-agent",
+        "exit_code": 0,
+        "output_sha256": "397533ff346940715722f6fdae3f506fe01d4952db9272c597763de219df10a7",
+        "tests": 25,
+        "pass": 25,
+        "fail": 0
+      },
+      {
+        "name": "fixed-smoke",
+        "command": [
+          "npm",
+          "run",
+          "smoke"
+        ],
+        "working_directory": "packages/buap-acp-agent",
+        "exit_code": 0,
+        "output_sha256": "b2a4e025b0c87faab6645c096c8d5201789ee5a38c6a8669a07802dc1f247feb"
+      },
+      {
+        "name": "fixed-launch",
+        "command": [
+          "node",
+          "scripts/local-smoke-check.mjs"
+        ],
+        "working_directory": "packages/buap-acp-agent",
+        "exit_code": 0,
+        "output_sha256": "e3f0c549df138831345a9b43a22af24172e79bb2d8f6c2cc87a7d25da6673271"
+      },
+      {
+        "name": "fixed-apple-guards",
+        "command": [
+          "node",
+          "packages/buap-apple-notes-reminders/scripts/smoke.mjs"
+        ],
+        "working_directory": ".",
+        "exit_code": 0,
+        "output_sha256": "1f42552a2e64dafb8ce320a6ea3d0fc8dca046f021e0c37d47a41633eb2d8aa8"
+      }
+    ],
+    "scope": "Install metadata and documentation only. Original 123-test validation and original implementation hashes above are retained; this follow-up rebuilds and reruns the 25 ACP tests and launch/Apple guards in a clean Node 22/npm 10 environment."
   }
 }

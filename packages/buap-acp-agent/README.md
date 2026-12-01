@@ -159,7 +159,7 @@ npm run smoke
 npm run smoke:launch
 ```
 
-The build compiles the three source-owned local TypeScript helpers with the locked ACP toolchain. `npm ci --ignore-scripts` works on Linux and macOS; importing the Apple helper does not execute Apple automation.
+The build compiles the three source-owned local TypeScript helpers with the locked ACP toolchain. `npm ci --ignore-scripts` works on Linux and macOS; importing the Apple helper does not execute Apple automation. The private helpers have no `prepare` install hooks: npm 10 runs those hooks for linked `file:` dependencies even with `--ignore-scripts`, before the ACP compiler is available. Build them explicitly after installation through `npm run build` here, or with each helper's documented standalone build command.
 
 Run the agent directly:
 
