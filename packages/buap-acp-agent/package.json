@@ -1,8 +1,8 @@
 {
   "name": "@prismtek/buap-acp-agent",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "BUAP ACP editor agent with guarded actions and an opt-in authenticated Hermes runtime bridge.",
+  "description": "BUAP ACP editor agent with permission-gated MCP tools, guarded actions and an opt-in Hermes runtime bridge.",
   "type": "module",
   "bin": {
     "buap-acp-agent": "dist/index.js"
@@ -16,20 +16,26 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/index.ts",
     "smoke": "node scripts/smoke.mjs",
-    "smoke:launch": "npm run build && node scripts/local-smoke-check.mjs"
+    "smoke:launch": "npm run build && node scripts/local-smoke-check.mjs",
+    "prebuild": "node scripts/build-local-deps.mjs",
+    "test": "npm run build && node --test tests/*.test.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
     "@prismtek/buap-apple-notes-reminders": "file:../buap-apple-notes-reminders",
     "@prismtek/buap-hatch-pet": "file:../buap-hatch-pet",
-    "@prismtek/buap-knowledge-vault": "file:../buap-knowledge-vault",
-    "@prismtek/buap-hermes-bridge": "file:../buap-hermes-bridge"
+    "@prismtek/buap-hermes-bridge": "file:../buap-hermes-bridge",
+    "@prismtek/buap-knowledge-vault": "file:../buap-knowledge-vault"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.3.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@types/node": "^20.14.0",
     "tsx": "^4.19.0",
-    "typescript": "^5.5.0"
+    "typescript": "^5.5.0",
+    "zod": "4.6.7"
   }
 }

@@ -9,6 +9,8 @@ const hash = data => createHash("sha256").update(stable(data)).digest("hex");
 function stable(data) {
   if (Array.isArray(data)) return "[" + data.map(stable).join(",") + "]";
   if (data && typeof data === "object") {
+    const prototype = Object.getPrototypeOf(data);
+    if (prototype !== Object.prototype && prototype !== null) throw new Error("checkpoint contains unsupported value");
     return "{" + Object.keys(data).sort().map(k => JSON.stringify(k) + ":" + stable(data[k])).join(",") + "}";
   }
   if (data === undefined || typeof data === "bigint" || typeof data === "function" || typeof data === "symbol") {
@@ -36,7 +38,10 @@ export function inspectMission(mission) {
   const maxParallel = mission.manifest.budget.max_parallel;
   const running = agent.tasks.filter(t => t.status === "in_progress").length;
   const reservations = Object.keys(state.reservations || {});
+  const pendingUsage = Object.keys(state.pending_usage || {});
   const discrepancies = [];
+
+  for (const id of pendingUsage) discrepancies.push({ code: "failure_usage_unknown", step_id: id });
 
   for (const id of reservations) {
     const task = agent.tasks.find(t => t.id === taskKey(mission, id));
@@ -65,6 +70,7 @@ export function inspectMission(mission) {
     else if (["completed", "failed", "cancelled"].includes(status)) {
       // Existing completion/failure is a terminal state: no retry is automatic.
     } else {
+      if (pendingUsage.length) blockers.push(reason("usage_reconciliation_required", pendingUsage.join(",")));
       if (agent.lifecycle_status !== "active") blockers.push(reason("agent_paused"));
       const deps = step.depends_on.map(id => ({ id, status: mission.status(id) }));
       const badDeps = deps.filter(d => ["failed", "cancelled"].includes(d.status));
@@ -137,12 +143,14 @@ export function inspectMission(mission) {
     ready,
     pending_approvals: pendingApprovals,
     requires_reconciliation: needsReconciliation,
+    requires_usage_reconciliation: pendingUsage,
     discrepancies,
     budget: {
       remaining: budget,
       spent: copy(state.spent),
       limits: copy(mission.manifest.budget),
       over_budget: exhausted,
+      pending_usage: copy(state.pending_usage || {}),
     },
     active_reservations: reservations.length,
     critical_path_depth: criticalPathDepth,
@@ -153,6 +161,7 @@ export function inspectMission(mission) {
 /** One portable envelope for the pair; the host must persist it atomically. */
 export function captureMissionCheckpoint(mission, { revision = 0 } = {}) {
   if (!safeInteger(revision)) throw new Error("checkpoint revision must be a nonnegative safe integer");
+  mission.assertConsistent();
   const agent = mission.runtime.snapshot();
   const state = mission.snapshot();
   const envelope = {
@@ -195,6 +204,40 @@ export function verifyMissionCheckpoint(checkpoint, {
   return copy(body);
 }
 
+/** Restore a pair transactionally in memory; fresh connectivity must be probed. */
+export function restoreMissionCheckpoint(mission, checkpoint, { minimumRevision = 0 } = {}) {
+  const checked = verifyMissionCheckpoint(checkpoint, {
+    minimumRevision, profileHash: mission.runtime.profileHash, missionHash: mission.manifestHash,
+  });
+  const previousAgent = mission.runtime.snapshot();
+  const previousMission = mission.snapshot();
+  const declared = new Set([
+    ...(mission.runtime.profile.capabilities.required || []),
+    ...(mission.runtime.profile.capabilities.optional || []),
+  ]);
+  const bindings = checked.agent.capability_bindings;
+  if (!["active", "paused"].includes(checked.agent.lifecycle_status) || !Array.isArray(bindings) ||
+      !Array.isArray(checked.agent.tasks) || !Array.isArray(checked.agent.activity) ||
+      new Set(bindings.map(binding => binding?.id)).size !== bindings.length ||
+      bindings.some(binding => !declared.has(binding?.id) || !["connected", "disconnected"].includes(binding.status) ||
+        (binding.status === "connected" && (typeof binding.evidence_ref !== "string" || !binding.evidence_ref.trim())))) {
+    throw new Error("invalid restored agent lifecycle or capabilities");
+  }
+  try {
+    mission.runtime.restore(checked.agent);
+    mission.restore(checked.mission);
+  } catch (error) {
+    mission.runtime.restore(previousAgent);
+    mission.restore(previousMission);
+    throw error;
+  }
+  // A saved binding is historical evidence, not proof that a transport is
+  // reachable in this host. Active tasks are preserved for reconciliation.
+  const disconnected = mission.runtime.capabilityReport().connected;
+  for (const capability of disconnected) mission.runtime.unbindCapability(capability);
+  return { revision: checked.revision, diagnosis: inspectMission(mission), disconnected_capabilities: disconnected };
+}
+
 function escaped(text) {
   return String(text).replace(/[\\\`*_[\]<>|]/g, "\\$&").replace(/[\r\n]/g, " ");
 }
@@ -209,6 +252,7 @@ export function renderMissionReport(diagnosis) {
     "**Ready:** " + (diagnosis.ready.map(escaped).join(", ") || "none"),
     "**Approvals:** " + (diagnosis.pending_approvals.map(escaped).join(", ") || "none"),
     "**Reconciliation:** " + (diagnosis.requires_reconciliation.map(escaped).join(", ") || "none"),
+    "**Unknown failure usage:** " + ((diagnosis.requires_usage_reconciliation || []).map(escaped).join(", ") || "none"),
     "**Budget left:** " + diagnosis.budget.remaining.tokens + " tokens / " + diagnosis.budget.remaining.cost_cents + " cents",
     "",
     "## Steps",

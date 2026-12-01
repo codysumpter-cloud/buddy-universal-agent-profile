@@ -1,6 +1,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { AgentProfileRuntime } from "../../buap-agent-profile/src/index.mjs";
 import { MissionControl, validateMission, inspectToolAction, createHandoff } from "../src/index.mjs";
 
@@ -42,6 +43,11 @@ function make() {
 const checked = (names) => names.map(name => ({
   name, status: "pass", evidence_ref: "test-run:" + name,
 }));
+function checksumFor(value) {
+  const stable = v => Array.isArray(v) ? "[" + v.map(stable).join(",") + "]" :
+    v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + stable(v[k])).join(",") + "}" : JSON.stringify(v);
+  return createHash("sha256").update(stable(value)).digest("hex");
+}
 
 test("accepts bounded DAGs but rejects duplicates, unknown dependency and cycles", () => {
   assert.equal(validateMission(spec()), true);
@@ -118,14 +124,19 @@ test("denies unknown or unsanctioned write and high-risk actions", () => {
   assert.equal(mission.begin("verify").decision, "waiting_dependencies");
 });
 
-test("failure releases reservation and leaves dependents pending", () => {
+test("failure preserves unknown usage until the host reconciles it", () => {
   const { runtime, mission } = make();
   runtime.bindCapability("github", { evidence_ref: "connector:github" });
   mission.begin("inspect");
   mission.fail("inspect", { reason: "test_failure" });
   assert.equal(mission.status("inspect"), "failed");
   assert.deepEqual(mission.ready(), []);
-  assert.deepEqual(mission.remainingBudget(), { tokens: 5000, cost_cents: 30 });
+  assert.deepEqual(mission.remainingBudget(), { tokens: 3000, cost_cents: 20 });
+  assert.deepEqual(mission.report().spent, { tokens: 0, cost_cents: 0 });
+  assert.deepEqual(mission.report().pending_usage.inspect, { tokens: 2000, cost_cents: 10 });
+  mission.reconcileFailureUsage("inspect", { usage: { tokens: 800, cost_cents: 4 }, evidence_ref: "provider:usage:1" });
+  assert.deepEqual(mission.remainingBudget(), { tokens: 4200, cost_cents: 26 });
+  assert.deepEqual(mission.report().spent, { tokens: 800, cost_cents: 4 });
 });
 
 test("mission remains inert while runtime is paused", () => {
@@ -135,7 +146,80 @@ test("mission remains inert while runtime is paused", () => {
   assert.equal(mission.begin("inspect").decision, "paused");
   assert.equal(mission.status("inspect"), "queued");
   runtime.resume();
+  assert.deepEqual(mission.ready(), ["inspect"]);
   assert.equal(mission.begin("inspect").started, true);
+});
+
+test("failed attempts account for measured spend and cannot start fresh work with unknown usage", () => {
+  const manifest = spec();
+  manifest.steps[1].depends_on = [];
+  const runtime = new AgentProfileRuntime(profile);
+  runtime.bindCapability("github", { evidence_ref: "connector:github" });
+  const mission = new MissionControl(runtime, manifest);
+  mission.begin("inspect");
+  mission.fail("inspect", { reason: "provider_error" });
+  assert.equal(mission.begin("verify").decision, "usage_reconciliation_required");
+  assert.throws(() => mission.reconcileFailureUsage("inspect", { usage: { tokens: 1500, cost_cents: 8 } }), /evidence/);
+  mission.reconcileFailureUsage("inspect", { usage: { tokens: 1500, cost_cents: 8 }, evidence_ref: "provider:request:42" });
+  assert.equal(mission.begin("verify").started, true);
+  mission.fail("verify", { reason: "validation_failed", usage: { tokens: 100, cost_cents: 1 } });
+  assert.deepEqual(mission.report().spent, { tokens: 1600, cost_cents: 9 });
+  assert.deepEqual(mission.report().pending_usage, {});
+  assert.equal(mission.assertConsistent(), true);
+  assert.throws(() => mission.reconcileFailureUsage("verify", { usage: { tokens: 0, cost_cents: 0 }, evidence_ref: "test:1" }), /not pending/);
+});
+
+test("restoration rejects completion without evidence and in-progress tasks without reservations", () => {
+  for (const status of ["in_progress", "completed"]) {
+    const { runtime, mission } = make();
+    runtime.enqueueTask({ id: mission.taskKey("inspect"), title: "Inspect", action: "repo.read" });
+    runtime.startTask(mission.taskKey("inspect"));
+    if (status === "completed") runtime.completeTask(mission.taskKey("inspect"), { result_ref: "pretend" });
+    const restoredAgent = new AgentProfileRuntime(profile, runtime.snapshot());
+    assert.throws(() => new MissionControl(restoredAgent, spec(), mission.snapshot()), /reservations|receipts/);
+    assert.throws(() => mission.begin("verify"), /reservations|receipts/);
+    assert.deepEqual(mission.ready(), []);
+  }
+});
+
+test("restore validates receipts and accounting even when checksum was recalculated", () => {
+  const { runtime, mission } = make();
+  runtime.bindCapability("github", { evidence_ref: "connector:github" });
+  mission.begin("inspect");
+  mission.complete("inspect", { result_ref: "ci:1", checks: checked(["repo-scanned"]), usage: { tokens: 200, cost_cents: 1 } });
+  for (const mutate of [s => { s.receipts.inspect.checks[0].status = "fail"; }, s => { s.spent.tokens = 0; }, s => { s.reservations.inspect = { tokens: 1, cost_cents: 0 }; }]) {
+    const { checksum, ...snapshot } = mission.snapshot();
+    mutate(snapshot);
+    snapshot.checksum = checksumFor(snapshot);
+    assert.throws(() => new MissionControl(new AgentProfileRuntime(profile, runtime.snapshot()), spec(), snapshot), /receipts|usage|reservations/);
+  }
+});
+
+test("legacy failures restore with unknown usage instead of a silent refund", () => {
+  const { runtime, mission } = make();
+  runtime.bindCapability("github", { evidence_ref: "connector:github" });
+  mission.begin("inspect");
+  mission.fail("inspect", { reason: "legacy_provider_failure" });
+  const { checksum, failures, pending_usage, ...legacy } = mission.snapshot();
+  legacy.checksum = checksumFor(legacy);
+  const restored = new MissionControl(new AgentProfileRuntime(profile, runtime.snapshot()), spec(), legacy);
+  assert.equal(restored.status("inspect"), "failed");
+  assert.deepEqual(restored.report().pending_usage.inspect, { tokens: 2000, cost_cents: 10 });
+  restored.reconcileFailureUsage("inspect", { usage: { tokens: 12, cost_cents: 1 }, evidence_ref: "provider:old-run" });
+  assert.deepEqual(restored.report().spent, { tokens: 12, cost_cents: 1 });
+});
+
+test("invalid timestamps fail before mutating mission or task state", () => {
+  const { runtime, mission } = make();
+  runtime.bindCapability("github", { evidence_ref: "connector:github" });
+  let before = JSON.stringify([runtime.snapshot(), mission.snapshot()]);
+  assert.throws(() => mission.begin("inspect", { now: "invalid" }), /timestamp/);
+  assert.equal(JSON.stringify([runtime.snapshot(), mission.snapshot()]), before);
+  mission.begin("inspect");
+  before = JSON.stringify([runtime.snapshot(), mission.snapshot()]);
+  assert.throws(() => mission.complete("inspect", { result_ref: "ci:1", checks: checked(["repo-scanned"]), usage: { tokens: 0, cost_cents: 0 }, now: "invalid" }), /timestamp/);
+  assert.throws(() => mission.fail("inspect", { reason: "bad_time", now: "invalid" }), /timestamp/);
+  assert.equal(JSON.stringify([runtime.snapshot(), mission.snapshot()]), before);
 });
 
 test("resume requires matching runtime and verifies event hash chain", () => {

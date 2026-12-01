@@ -1,0 +1,18 @@
+{
+  "name": "@prismtek/buap-a2a-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Authenticated A2A handoff transport with receiving BUAP policy and evidence gates.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": { "node": ">=20.3.0" },
+  "exports": { ".": "./src/index.mjs" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "example": "node examples/file-check.mjs"
+  },
+  "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
+    "express": "5.2.1"
+  }
+}

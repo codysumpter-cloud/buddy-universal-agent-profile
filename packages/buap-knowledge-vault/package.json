@@ -18,8 +18,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "smoke": "npm run build && node scripts/smoke.mjs",
-    "prepare": "npm run build"
+    "smoke": "npm run build && node scripts/smoke.mjs"
   },
   "engines": {
     "node": ">=20"
