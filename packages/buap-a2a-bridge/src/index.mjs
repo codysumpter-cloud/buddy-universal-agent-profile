@@ -1,4 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { AgentProfileRuntime } from "../../buap-agent-profile/src/index.mjs";
+import { MemoryA2AReplayStore } from "./replay-store.mjs";
 import { isDeepStrictEqual } from "node:util";
 import express from "express";
 import { A2A_PROTOCOL_VERSION, AGENT_CARD_PATH, Role, TaskState, taskStateToJSON } from "@a2a-js/sdk";
@@ -83,7 +85,8 @@ class BoundedTaskStore extends InMemoryTaskStore {
  */
 export function createA2ABridge({ runtime, token, principalId, handlers, authorize,
   taskTimeoutMs = 30_000, cancelGraceMs = 500, maxRequests = 256,
-  maxTaskRecords = 512, maxResultBytes = 262144, maxTokens = 100_000, maxCostCents = 1000 } = {}) {
+  maxTaskRecords = 512, maxResultBytes = 262144, maxTokens = 100_000, maxCostCents = 1000,
+  replayStore: suppliedReplayStore } = {}) {
   const secret = tokenDigest(token);
   if (!runtime?.profile || typeof runtime.startTask !== "function" || !nonempty(principalId)) throw new Error("Receiver runtime and authenticated principal are required");
   if (typeof authorize !== "function" || !handlers || typeof handlers !== "object" || !Object.keys(handlers).length ||
@@ -96,7 +99,11 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
   boundedInteger(maxTokens, "maxTokens", 0, 1_000_000_000);
   boundedInteger(maxCostCents, "maxCostCents", 0, 1_000_000_000);
   const actionHandlers = Object.freeze({ ...handlers });
-  const records = new Map(), byTask = new Map();
+  const replayStore = suppliedReplayStore ?? new MemoryA2AReplayStore();
+  if (["claim", "checkpoint", "settle", "updateRecovery", "inspect"].some(name => typeof replayStore[name] !== "function")) {
+    throw new Error("A2A replay store must implement claim, checkpoint, settle, updateRecovery and inspect");
+  }
+  const records = new Map(), byTask = new Map(), starting = new Map();
   const taskStore = new BoundedTaskStore(maxTaskRecords);
   let server;
 
@@ -124,6 +131,8 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
       const admission = mission.begin(handoff.task_id);
       if (!admission.started) return { status: "rejected", reason: `receiver_${admission.decision}` };
       began = true;
+      await replayStore.checkpoint({ principalId, requestId: handoff.request_id, fingerprint: record.fingerprint,
+        executionId: record.executionId, recovery: { manifest: mission.manifest, mission: mission.snapshot(), runtime: mission.runtime.snapshot() } });
       const result = await actionHandlers[handoff.action]({
         handoff: clone(handoff), manifest: clone(manifest), principal, signal: record.controller.signal,
       });
@@ -149,10 +158,9 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
       }
       return { status: record.controller.signal.aborted && record.cancelReason === "canceled" ? "canceled" : "failed",
         reason: record.controller.signal.aborted ? record.cancelReason : "handler_or_evidence_failed", reconciliation_required: began && !measuredUsage };
-    } finally { record.settled = true; }
   }
 
-  function start(envelope, taskId) {
+  async function start(envelope, taskId) {
     const fingerprint = digest(canonical(envelope));
     const key = envelope.handoff.request_id;
     const previous = records.get(key);
@@ -160,24 +168,53 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
       if (previous.fingerprint !== fingerprint) return { conflict: true };
       return { record: previous, replayed: true };
     }
+    const pending = starting.get(key);
+    if (pending) {
+      if (pending.fingerprint !== fingerprint) return { conflict: true };
+      const started = await pending.promise;
+      return started.record ? { ...started, replayed: true } : started;
+    }
     if (records.size >= maxRequests) return { full: true };
-    const record = { fingerprint, controller: new AbortController(), executionId: taskId, settled: false, cancelReason: null };
-    records.set(key, record);
-    // Every path resolves, even if host-owned runtime bookkeeping itself throws.
-    record.work = Promise.resolve().then(() => perform(record, envelope))
-      .catch(() => ({ status: "failed", reason: "receiver_state_reconciliation_required", reconciliation_required: true }));
-    record.result = new Promise(resolve => {
-      record.resolve = result => { clearTimeout(record.timer); clearTimeout(record.grace); resolve(result); };
-      record.timer = setTimeout(() => {
-        record.cancelReason ??= "execution_deadline";
-        record.controller.abort();
-        record.grace = setTimeout(() => record.resolve({ status: "failed", reason: "execution_stop_unconfirmed", reconciliation_required: true }), cancelGraceMs);
-        record.grace.unref();
-      }, taskTimeoutMs);
-      record.timer.unref();
-      record.work.then(record.resolve);
-    });
-    return { record, replayed: false };
+    const promise = (async () => {
+      let claim;
+      try {
+        claim = await replayStore.claim({ principalId, requestId: key, fingerprint, executionId: taskId });
+      } catch {
+        return { storeUnavailable: true };
+      }
+      if (claim.kind === "conflict") return { conflict: true };
+      if (claim.kind === "full") return { full: true };
+      if (claim.kind === "replay") return { outcome: claim.record.outcome, replayed: true, executionId: claim.record.execution_id };
+      if (claim.kind === "in_progress") return { reconciliationRequired: true, executionId: claim.record.execution_id };
+      if (claim.kind !== "created") return { storeUnavailable: true };
+      const record = { fingerprint, requestId: key, controller: new AbortController(), executionId: claim.record.execution_id,
+        settled: false, cancelReason: null };
+      records.set(key, record);
+      // Persist the terminal outcome before allowing a replay to report success.
+      record.work = Promise.resolve().then(() => perform(record, envelope)).then(async outcome => {
+        await replayStore.settle({ principalId, requestId: key, fingerprint, executionId: record.executionId, outcome,
+          recovery: record.mission ? { manifest: record.mission.manifest, mission: record.mission.snapshot(), runtime: record.mission.runtime.snapshot() } : null });
+        record.settled = true;
+        return outcome;
+      }).catch(() => ({ status: "failed", reason: "receiver_state_reconciliation_required", reconciliation_required: true,
+        execution_id: record.executionId }));
+      record.result = new Promise(resolve => {
+        record.resolve = result => { clearTimeout(record.timer); clearTimeout(record.grace); resolve(result); };
+        record.timer = setTimeout(() => {
+          record.cancelReason ??= "execution_deadline";
+          record.controller.abort();
+          record.grace = setTimeout(() => record.resolve({ status: "failed", reason: "execution_stop_unconfirmed",
+            reconciliation_required: true, execution_id: record.executionId }), cancelGraceMs);
+          record.grace.unref();
+        }, taskTimeoutMs);
+        record.timer.unref();
+        record.work.then(record.resolve);
+      });
+      return { record, replayed: false };
+    })();
+    starting.set(key, { fingerprint, promise });
+    try { return await promise; }
+    finally { if (starting.get(key)?.promise === promise) starting.delete(key); }
   }
 
   const executor = {
@@ -198,14 +235,19 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
         const proposed = parts[0].content.value?.handoff;
         correlation = { request_id: proposed?.request_id, mission_sha256: proposed?.mission_sha256 };
         const envelope = validateHandoffEnvelope(runtime, parts[0].content.value);
-        const started = start(envelope, context.taskId);
+        const started = await start(envelope, context.taskId);
         if (started.conflict) result = { status: "rejected", reason: "request_id_conflict" };
         else if (started.full) result = { status: "rejected", reason: "replay_capacity_reached" };
+        else if (started.storeUnavailable) result = { status: "failed", reason: "receiver_replay_store_unavailable", reconciliation_required: true };
+        else if (started.reconciliationRequired) result = { status: "failed", reason: "receiver_execution_reconciliation_required",
+          reconciliation_required: true, execution_id: started.executionId };
         else {
-          byTask.set(context.taskId, started.record);
           bus.publish(AgentEvent.statusUpdate({ taskId: context.taskId, contextId: context.contextId,
             status: { state: TaskState.TASK_STATE_WORKING, timestamp: new Date().toISOString() }, metadata: {} }));
-          result = { ...await started.record.result, replayed: started.replayed };
+          if (started.record) {
+            byTask.set(context.taskId, started.record);
+            result = { ...await started.record.result, replayed: started.replayed };
+          } else result = { ...started.outcome, replayed: true };
         }
       } catch { result = { status: "rejected", reason: "invalid_handoff_or_context" }; }
       result = { ...result, ...correlation };
@@ -270,7 +312,7 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
       card.supportedInterfaces = [{ url, protocolBinding: "JSONRPC", protocolVersion: A2A_PROTOCOL_VERSION, tenant: "" }];
       return { url };
     },
-    status() { return { requests: records.size, task_records: taskStore.keys.size,
+    status() { return { requests: records.size, task_records: taskStore.keys.size, durable_replay: replayStore.durable === true,
       pending_execution_ids: [...records.values()].filter(r => !r.settled).map(r => r.executionId) }; },
     // Host-only recovery surfaces. Neither is registered as an A2A operation.
     inspectRequest(requestId) {
@@ -282,11 +324,36 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
         manifest: mission?.manifest ?? null, mission: mission?.snapshot() ?? null,
         runtime_task: mission ? runtime.snapshot().tasks.find(task => task.id === mission.taskKey(stepId)) ?? null : null });
     },
-    reconcileFailureUsage(requestId, args) {
-      const record = records.get(requestId);
-      if (!record?.mission || !record.settled) throw new Error("No settled receiver mission for this request");
-      record.mission.reconcileFailureUsage(record.mission.manifest.steps[0].id, args);
-      return this.inspectRequest(requestId);
+    async inspectPersistedRequest(requestId) {
+      const stored = await replayStore.inspect({ principalId, requestId });
+      if (!stored) return null;
+      const local = records.get(requestId);
+      if (local?.mission) return clone({ ...this.inspectRequest(requestId), state: stored.state, outcome: stored.outcome, recovery: stored.recovery });
+      if (!stored.recovery) return clone({ request_id: requestId, execution_id: stored.execution_id,
+        settled: stored.state === "settled", state: stored.state, outcome: stored.outcome, recovery: null });
+      const recoveredRuntime = new AgentProfileRuntime(runtime.profile, stored.recovery.runtime);
+      const recoveredMission = new MissionControl(recoveredRuntime, stored.recovery.manifest, stored.recovery.mission);
+      const stepId = recoveredMission.manifest.steps[0].id;
+      return clone({ request_id: requestId, execution_id: stored.execution_id, settled: stored.state === "settled",
+        state: stored.state, outcome: stored.outcome, manifest: recoveredMission.manifest, mission: recoveredMission.snapshot(),
+        runtime_task: recoveredRuntime.snapshot().tasks.find(task => task.id === recoveredMission.taskKey(stepId)) ?? null,
+        recovery: stored.recovery });
+    },
+    async reconcileFailureUsage(requestId, args) {
+      const stored = await replayStore.inspect({ principalId, requestId });
+      const local = records.get(requestId);
+      if (!stored || stored.state !== "settled" || stored.outcome?.status !== "failed" || !stored.recovery || (local && !local.settled)) {
+        throw new Error("No settled receiver failure with a recoverable mission for this request");
+      }
+      let mission = local?.mission;
+      if (!mission) {
+        const recoveredRuntime = new AgentProfileRuntime(runtime.profile, stored.recovery.runtime);
+        mission = new MissionControl(recoveredRuntime, stored.recovery.manifest, stored.recovery.mission);
+      }
+      mission.reconcileFailureUsage(mission.manifest.steps[0].id, args);
+      await replayStore.updateRecovery({ principalId, requestId, fingerprint: stored.fingerprint, executionId: stored.execution_id,
+        recovery: { manifest: mission.manifest, mission: mission.snapshot(), runtime: mission.runtime.snapshot() } });
+      return local?.mission ? this.inspectRequest(requestId) : this.inspectPersistedRequest(requestId);
     },
     async close() {
       for (const record of records.values()) {

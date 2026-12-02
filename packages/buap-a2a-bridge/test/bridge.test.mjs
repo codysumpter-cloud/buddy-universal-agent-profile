@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes } from "node:crypto";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createServer } from "node:http";
 import { AgentProfileRuntime } from "../../buap-agent-profile/src/index.mjs";
 import { createHandoff } from "../../buap-mission-control/src/index.mjs";
 import { BUAP_A2A_EXTENSION, createA2ABridge, createA2AClient, handoffMessage, readA2AResult } from "../src/index.mjs";
+import { FileA2AReplayStore } from "../src/replay-store.mjs";
 
 function runtime(behavior = "allow", bind = true) {
   const instance = new AgentProfileRuntime({
@@ -54,6 +58,33 @@ test("official SDK discovers, executes, receives evidence, and reads persisted t
   assert.equal(s.calls(), 1);
   assert.equal(s.receiver.snapshot().tasks[0].status, "completed");
   assert.equal(readA2AResult(await s.client.get(result.taskId)).status, "completed");
+});
+
+
+test("durable replay survives a bridge restart and never reruns the external handler", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "buap-a2a-bridge-restart-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, "replay.json");
+  const first = await setup(t, { replayStore: new FileA2AReplayStore(filename) });
+  const data = envelope("durable-restart");
+  const original = await first.client.send(data);
+  assert.equal(original.status, "completed");
+  assert.equal(first.calls(), 1);
+  assert.equal(first.bridge.status().durable_replay, true);
+  await first.bridge.close();
+
+  const restoredRuntime = new AgentProfileRuntime(first.receiver.profile, first.receiver.snapshot());
+  const second = await setup(t, {
+    runtime: restoredRuntime,
+    replayStore: new FileA2AReplayStore(filename),
+    handlers: { "file.verify": async () => { throw new Error("must not execute after replay"); } },
+  });
+  const replay = await second.client.send(data);
+  assert.equal(replay.status, "completed");
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.execution_id, original.execution_id);
+  assert.deepEqual(replay.receipt.checks, original.receipt.checks);
+  assert.equal(second.calls(), 0);
 });
 
 test("real SDK streaming sends submitted, working, artifact and terminal status", async t => {
