@@ -158,6 +158,7 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
       }
       return { status: record.controller.signal.aborted && record.cancelReason === "canceled" ? "canceled" : "failed",
         reason: record.controller.signal.aborted ? record.cancelReason : "handler_or_evidence_failed", reconciliation_required: began && !measuredUsage };
+    } finally { record.settled = true; }
   }
 
   async function start(envelope, taskId) {
