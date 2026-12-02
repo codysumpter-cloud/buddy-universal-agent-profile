@@ -104,6 +104,50 @@ Agent Card discovery is authenticated too. The bridge advertises only configured
 handlers, JSON input/output, streaming and the BUAP handoff extension. It does not
 advertise push notifications, v0.3, gRPC, REST, signing or extended cards.
 
+## Durable replay ledger
+
+By default, the bridge uses an in-memory replay store, preserving the original
+lightweight behavior. Hosts that need replay protection across process restarts
+can provide `FileA2AReplayStore` from the `./replay-store` export, or implement
+the same asynchronous store contract with a transactional database such as
+Postgres:
+
+```js
+import path from "node:path";
+import { createA2ABridge } from "@prismtek/buap-a2a-bridge";
+import { FileA2AReplayStore } from "@prismtek/buap-a2a-bridge/replay-store";
+
+const replayStore = new FileA2AReplayStore(
+  path.resolve("state/a2a-replay.json"),
+  { maxRecords: 10000 }
+);
+const bridge = createA2ABridge({
+  runtime, token, principalId, authorize, handlers, replayStore
+});
+```
+
+The store atomically claims a principal/request ID before any handler runs,
+binds it to a canonical payload fingerprint, checkpoints the receiver mission
+and profile state before the external handler, and persists the terminal outcome
+before returning it. Same-payload retries after restart return the original
+outcome and execution ID; changed payloads conflict. A request left in
+`executing` after a crash returns `receiver_execution_reconciliation_required`
+and is never automatically rerun. Use `bridge.inspectPersistedRequest(id)` to
+inspect the stored checkpoint. Reconstruct the receiver Agent Profile from the
+host's trusted current profile and the stored runtime snapshot, verify external
+side effects, and reconcile before taking any new action.
+
+The file adapter uses a private local directory, mode-0600 ledger and lock,
+bounded records/bytes, atomic replacement and conservative lock handling. It is
+a single-host local filesystem adapter, not a distributed database or a
+cryptographic tamper-proof log. A crashed lock is preserved for explicit
+operator reconciliation; it is never stolen automatically. Multi-host
+deployments should provide a transactional store with unique
+(principal_id, request_id) claims and compare-and-swap settlement. There is no
+automatic eviction of replay identities because that could re-enable an old
+side effect. This remains an at-most-once admission/reconciliation guarantee,
+not a claim that arbitrary external systems provide exactly-once effects.
+
 ## Recovery, limits and cancellation
 
 The server remembers request IDs and complete payload fingerprints for its

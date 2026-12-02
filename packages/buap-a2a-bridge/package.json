@@ -5,8 +5,13 @@
   "description": "Authenticated A2A handoff transport with receiving BUAP policy and evidence gates.",
   "type": "module",
   "license": "Apache-2.0",
-  "engines": { "node": ">=20.3.0" },
-  "exports": { ".": "./src/index.mjs" },
+  "engines": {
+    "node": ">=20.3.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./replay-store": "./src/replay-store.mjs"
+  },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "example": "node examples/file-check.mjs"

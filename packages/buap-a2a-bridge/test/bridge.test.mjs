@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes } from "node:crypto";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createServer } from "node:http";
 import { AgentProfileRuntime } from "../../buap-agent-profile/src/index.mjs";
 import { createHandoff } from "../../buap-mission-control/src/index.mjs";
 import { BUAP_A2A_EXTENSION, createA2ABridge, createA2AClient, handoffMessage, readA2AResult } from "../src/index.mjs";
+import { FileA2AReplayStore } from "../src/replay-store.mjs";
 
 function runtime(behavior = "allow", bind = true) {
   const instance = new AgentProfileRuntime({
@@ -54,6 +58,67 @@ test("official SDK discovers, executes, receives evidence, and reads persisted t
   assert.equal(s.calls(), 1);
   assert.equal(s.receiver.snapshot().tasks[0].status, "completed");
   assert.equal(readA2AResult(await s.client.get(result.taskId)).status, "completed");
+});
+
+
+test("durable replay survives a bridge restart and never reruns the external handler", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "buap-a2a-bridge-restart-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, "replay.json");
+  const first = await setup(t, { replayStore: new FileA2AReplayStore(filename) });
+  const data = envelope("durable-restart");
+  const original = await first.client.send(data);
+  assert.equal(original.status, "completed");
+  assert.equal(first.calls(), 1);
+  assert.equal(first.bridge.status().durable_replay, true);
+  await first.bridge.close();
+
+  const restoredRuntime = new AgentProfileRuntime(first.receiver.profile, first.receiver.snapshot());
+  const second = await setup(t, {
+    runtime: restoredRuntime,
+    replayStore: new FileA2AReplayStore(filename),
+    handlers: { "file.verify": async () => { throw new Error("must not execute after replay"); } },
+  });
+  const replay = await second.client.send(data);
+  assert.equal(replay.status, "completed");
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.execution_id, original.execution_id);
+  assert.deepEqual(replay.receipt.checks, original.receipt.checks);
+  assert.equal(second.calls(), 0);
+});
+
+
+test("crash-left in-progress requests require reconciliation and are never automatically retried", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "buap-a2a-crash-reconcile-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, "replay.json");
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const first = await setup(t, {
+    replayStore: new FileA2AReplayStore(filename),
+    taskTimeoutMs: 60_000,
+    handlers: { "file.verify": async () => { entered(); await new Promise(() => {}); } },
+  });
+  const data = envelope("crashed-request");
+  const pending = first.client.send(data).catch(() => null);
+  await started;
+  const checkpoint = await first.bridge.inspectPersistedRequest("crashed-request");
+  assert.equal(checkpoint.mission.mission_id.startsWith("a2a-"), true);
+  assert.equal(checkpoint.runtime_task.status, "in_progress");
+  await first.bridge.close();
+  await pending;
+
+  const restoredRuntime = new AgentProfileRuntime(first.receiver.profile, first.receiver.snapshot());
+  const second = await setup(t, {
+    runtime: restoredRuntime,
+    replayStore: new FileA2AReplayStore(filename),
+    handlers: { "file.verify": async () => { throw new Error("must not retry uncertain side effect"); } },
+  });
+  const result = await second.client.send(data);
+  assert.equal(result.status, "failed");
+  assert.equal(result.reason, "receiver_execution_reconciliation_required");
+  assert.equal(result.reconciliation_required, true);
+  assert.equal(second.calls(), 0);
 });
 
 test("real SDK streaming sends submitted, working, artifact and terminal status", async t => {
