@@ -87,6 +87,39 @@ test("durable replay survives a bridge restart and never reruns the external han
   assert.equal(second.calls(), 0);
 });
 
+
+test("crash-left in-progress requests require reconciliation and are never automatically retried", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "buap-a2a-crash-reconcile-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const filename = path.join(directory, "replay.json");
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const first = await setup(t, {
+    replayStore: new FileA2AReplayStore(filename),
+    taskTimeoutMs: 60_000,
+    handlers: { "file.verify": async () => { entered(); await new Promise(() => {}); } },
+  });
+  const data = envelope("crashed-request");
+  const pending = first.client.send(data).catch(() => null);
+  await started;
+  const checkpoint = await first.bridge.inspectPersistedRequest("crashed-request");
+  assert.equal(checkpoint.mission.tasks[0].status, "in_progress");
+  await first.bridge.close();
+  await pending;
+
+  const restoredRuntime = new AgentProfileRuntime(first.receiver.profile, first.receiver.snapshot());
+  const second = await setup(t, {
+    runtime: restoredRuntime,
+    replayStore: new FileA2AReplayStore(filename),
+    handlers: { "file.verify": async () => { throw new Error("must not retry uncertain side effect"); } },
+  });
+  const result = await second.client.send(data);
+  assert.equal(result.status, "failed");
+  assert.equal(result.reason, "receiver_execution_reconciliation_required");
+  assert.equal(result.reconciliation_required, true);
+  assert.equal(second.calls(), 0);
+});
+
 test("real SDK streaming sends submitted, working, artifact and terminal status", async t => {
   const s = await setup(t);
   const events = [];
