@@ -362,7 +362,7 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
           recovery: { manifest: mission.manifest, mission: mission.snapshot(), runtime: mission.runtime.snapshot() } });
         return local?.mission ? this.inspectRequest(requestId) : this.inspectPersistedRequest(requestId);
       })();
-    }
+    },
     async close() {
       for (const record of records.values()) {
         clearTimeout(record.timer); clearTimeout(record.grace);
