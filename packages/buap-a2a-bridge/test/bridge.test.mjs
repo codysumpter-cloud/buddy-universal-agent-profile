@@ -104,7 +104,7 @@ test("crash-left in-progress requests require reconciliation and are never autom
   await started;
   const checkpoint = await first.bridge.inspectPersistedRequest("crashed-request");
   assert.equal(checkpoint.mission.mission_id.startsWith("a2a-"), true);
-  assert.equal(checkpoint.runtime.tasks[0].status, "in_progress");
+  assert.equal(checkpoint.runtime_task.status, "in_progress");
   await first.bridge.close();
   await pending;
 
