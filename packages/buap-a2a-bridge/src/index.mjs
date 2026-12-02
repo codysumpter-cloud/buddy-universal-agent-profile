@@ -340,22 +340,29 @@ export function createA2ABridge({ runtime, token, principalId, handlers, authori
         runtime_task: recoveredRuntime.snapshot().tasks.find(task => task.id === recoveredMission.taskKey(stepId)) ?? null,
         recovery: stored.recovery });
     },
-    async reconcileFailureUsage(requestId, args) {
-      const stored = await replayStore.inspect({ principalId, requestId });
+    reconcileFailureUsage(requestId, args) {
       const local = records.get(requestId);
-      if (!stored || stored.state !== "settled" || stored.outcome?.status !== "failed" || !stored.recovery || (local && !local.settled)) {
-        throw new Error("No settled receiver failure with a recoverable mission for this request");
+      if (!replayStore.durable) {
+        if (!local?.mission || !local.settled) throw new Error("No settled receiver mission for this request");
+        local.mission.reconcileFailureUsage(local.mission.manifest.steps[0].id, args);
+        return this.inspectRequest(requestId);
       }
-      let mission = local?.mission;
-      if (!mission) {
-        const recoveredRuntime = new AgentProfileRuntime(runtime.profile, stored.recovery.runtime);
-        mission = new MissionControl(recoveredRuntime, stored.recovery.manifest, stored.recovery.mission);
-      }
-      mission.reconcileFailureUsage(mission.manifest.steps[0].id, args);
-      await replayStore.updateRecovery({ principalId, requestId, fingerprint: stored.fingerprint, executionId: stored.execution_id,
-        recovery: { manifest: mission.manifest, mission: mission.snapshot(), runtime: mission.runtime.snapshot() } });
-      return local?.mission ? this.inspectRequest(requestId) : this.inspectPersistedRequest(requestId);
-    },
+      return (async () => {
+        const stored = await replayStore.inspect({ principalId, requestId });
+        if (!stored || stored.state !== "settled" || stored.outcome?.status !== "failed" || !stored.recovery || (local && !local.settled)) {
+          throw new Error("No settled receiver failure with a recoverable mission for this request");
+        }
+        let mission = local?.mission;
+        if (!mission) {
+          const recoveredRuntime = new AgentProfileRuntime(runtime.profile, stored.recovery.runtime);
+          mission = new MissionControl(recoveredRuntime, stored.recovery.manifest, stored.recovery.mission);
+        }
+        mission.reconcileFailureUsage(mission.manifest.steps[0].id, args);
+        await replayStore.updateRecovery({ principalId, requestId, fingerprint: stored.fingerprint, executionId: stored.execution_id,
+          recovery: { manifest: mission.manifest, mission: mission.snapshot(), runtime: mission.runtime.snapshot() } });
+        return local?.mission ? this.inspectRequest(requestId) : this.inspectPersistedRequest(requestId);
+      })();
+    }
     async close() {
       for (const record of records.values()) {
         clearTimeout(record.timer); clearTimeout(record.grace);
