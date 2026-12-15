@@ -116,3 +116,39 @@ node --test packages/buap-agent-profile/test/*.test.mjs
 ```
 
 See [the agentic runbook](../../runbooks/agentic-mission-control.md) and [typed handoff contract](../../contracts/prismtek-agent-handoff-v1.md).
+
+## Advance one authorized read-only step
+
+Use `advanceMission` from `@prismtek/buap-mission-control/advance` with the
+existing `MissionControl` instance and `FileMissionStore`.
+
+```js
+const next = await advanceMission(mission, {
+  store,
+  expectedRevision: checkpoint?.revision ?? null,
+  scope: "Verify the current checkout",
+  sources: ["git:source:123"],
+  routes: [{
+    action: "test.run", capability: "local-test", available: true, sideEffect: false,
+    execute: runAndVerifyTests, // Host callback returning result_ref, checks, usage and optional sources.
+  }],
+});
+```
+
+Register routes and establish availability through the host. Within each ready
+step, the first available, permitted read-only route wins. Keep the model provider
+pinned in the host configuration. The callback receives the existing typed
+handoff with only the step's source references, required checks and budget.
+Select references within the existing knowledge namespace before dispatch.
+If a model is involved, use its response as input to host execution and verification.
+Only the host callback supplies completion evidence and measured usage.
+
+An `advanced` result includes the persisted receipt and checkpoint revision.
+The host can call again using that revision until it receives `completed`,
+`blocked`, `failed` or `reconcile`. Restore before continuing after interruption
+and re-probe capabilities. When a checkpoint write throws, read the store and
+reconcile before calling again. A failed handler never selects a different route.
+Keep approval-gated actions and writes on their existing host execution path.
+
+The [connected smoke test](../../docs/connected-execution.md) uses this path with
+authenticated A2A and a verified MCP tool. It requires no model.

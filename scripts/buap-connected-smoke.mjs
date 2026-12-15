@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentProfileRuntime } from "../packages/buap-agent-profile/src/index.mjs";
-import { MissionControl, createHandoff } from "../packages/buap-mission-control/src/index.mjs";
+import { MissionControl } from "../packages/buap-mission-control/src/index.mjs";
 import { FileMissionStore } from "../packages/buap-mission-control/src/file-store.mjs";
 import { createA2ABridge, createA2AClient } from "../packages/buap-a2a-bridge/src/index.mjs";
 import { handleRuntimeCommand } from "../packages/buap-acp-agent/dist/runtime.js";
+
+import { advanceMission } from "../packages/buap-mission-control/src/advance.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const live = process.argv.includes("--live-github");
@@ -118,19 +120,25 @@ try {
   });
   const { url } = await bridge.listen({ port: 0 });
   const client = await createA2AClient({ url, token });
-  const handoff = createHandoff(sender, manifest, "read", {
-    requestId: "connected-smoke-read", scope, sources: ["plugins/buap/mcp/github/server.mjs"],
-  });
-  assert.equal(mission.begin("read").started, true);
   const store = new FileMissionStore(path.join(directory, "checkpoint.json"));
-  const started = await store.save(mission, { expectedRevision: null });
-  const result = await client.send({ handoff, manifest });
-  assert.equal(result.status, "completed");
-  assert(result.receipt, "A2A completion must include evidence");
-  mission.complete("read", { ...result.receipt, sources: result.receipt.source_refs ?? [] });
-  const completed = await store.save(mission, { expectedRevision: started.revision });
+  let handoff;
+  let result;
+  const advanced = await advanceMission(mission, {
+    store, scope, expectedRevision: null, sources: ["plugins/buap/mcp/github/server.mjs"],
+    routes: [{
+      action: "repo.read", capability, available: true, sideEffect: false,
+      async execute(packet) {
+        handoff = packet;
+        result = await client.send({ handoff, manifest });
+        assert.equal(result.status, "completed");
+        assert(result.receipt, "A2A completion must include evidence");
+        return { ...result.receipt, sources: result.receipt.source_refs ?? [] };
+      },
+    }],
+  });
+  assert.equal(advanced.status, "advanced");
   const fresh = new MissionControl(new AgentProfileRuntime(profile("smoke-sender")), manifest);
-  const recovered = await store.restore(fresh, { minimumRevision: completed.revision });
+  const recovered = await store.restore(fresh, { minimumRevision: advanced.revision });
   assert.equal(fresh.status("read"), "completed");
   assert.equal(fresh.snapshot().receipts.read.result_ref, result.receipt.result_ref);
   assert.equal(fresh.runtime.capabilityReport().connected.length, 0);

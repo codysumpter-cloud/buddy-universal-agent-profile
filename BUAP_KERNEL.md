@@ -68,3 +68,7 @@ a prompt, checklist, patch sketch, command list, or handoff.
 - Caveman: keep technical answers terse without dropping evidence or ordered steps.
 
 Overlays never override BUAP source order, validation, privacy, or repo-local rules.
+
+When the host exposes Mission Control, follow its current step and load only
+the step's selected sources. Use its receipts and recovery status. Keep the
+configured model and existing permissions.

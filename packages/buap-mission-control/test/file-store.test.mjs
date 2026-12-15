@@ -145,3 +145,95 @@ test("unknown failed usage remains reserved across process-state restoration", a
   assert.deepEqual(reread.report().spent, { tokens: 75, cost_cents: 1 });
   assert.deepEqual(reread.report().pending_usage, {});
 });
+
+import { advanceMission } from "../src/advance.mjs";
+
+test("configured route priority and compact handoff are independent of executor model", async t => {
+  for (const [executor, tokens] of [["structured-fixture", 12], ["text-fixture", 27]]) {
+    const { store } = await disk(t);
+    const mission = make();
+    const route = { action: "test.run", capability: "local-test", available: true, sideEffect: false };
+    let calls = 0;
+    const routes = [
+      { ...route, available: false, execute: () => assert.fail("unavailable executor") },
+      { ...route, sideEffect: true, execute: () => assert.fail("external write") },
+      { ...route, untrustedSource: true, execute: () => assert.fail("untrusted source") },
+      { ...route, capability: "unverified", execute: () => assert.fail("unverified tool") },
+      { ...route, async execute(handoff) {
+        calls++;
+        assert.equal((await store.read()).agent.tasks[0].status, "in_progress");
+        assert.equal(handoff.from_agent, profile.id);
+        assert.deepEqual(handoff.source_refs, ["source:selected"]);
+        assert.deepEqual(handoff.required_checks, ["tests"]);
+        assert.equal(handoff.limits.tokens, 100);
+        assert.equal(handoff.steps, undefined);
+        return {
+          result_ref: `fixture:${executor}`,
+          checks: [{ name: "tests", status: "pass", evidence_ref: "fixture:verified" }],
+          usage: { tokens, cost_cents: 0 },
+        };
+      } },
+      { ...route, execute: () => assert.fail("must not switch executors") },
+    ];
+    const input = { store, routes, scope: "Verify one test", sources: ["source:selected"] };
+    const advanced = await advanceMission(mission, { ...input, expectedRevision: null });
+    assert.equal(advanced.status, "advanced");
+    assert.equal(advanced.receipt.usage.tokens, tokens);
+
+    const resumed = make();
+    const { revision } = await store.restore(resumed);
+    assert.equal((await advanceMission(resumed, { ...input, expectedRevision: revision })).status, "completed");
+    assert.equal(calls, 1);
+  }
+});
+
+test("approval-gated and denied actions never call the executor", async t => {
+  for (const behavior of ["ask", "deny"]) {
+    const { store } = await disk(t);
+    const runtime = new AgentProfileRuntime({
+      ...profile, action_rules: [{ match: "test.run", behavior }],
+    });
+    runtime.bindCapability("local-test", { evidence_ref: "test:host-probe" });
+    const mission = new MissionControl(runtime, manifest);
+    const result = await advanceMission(mission, {
+      store, expectedRevision: null, scope: "Verify", routes: [{
+        action: "test.run", capability: "local-test", available: true, sideEffect: false,
+        execute: () => assert.fail("authorization was bypassed"),
+      }],
+    });
+    assert.equal(result.status, "blocked");
+    assert.equal(await store.read(), null);
+  }
+});
+
+test("a success claim without evidence persists a failure and never tries another route", async t => {
+  const { store } = await disk(t);
+  const mission = make();
+  const route = { action: "test.run", capability: "local-test", available: true, sideEffect: false };
+  const input = { store, scope: "Verify", routes: [
+    { ...route, execute: () => ({ result_ref: "looks-done" }) },
+    { ...route, execute: () => assert.fail("executor switched after failure") },
+  ] };
+  const result = await advanceMission(mission, { ...input, expectedRevision: null });
+  assert.equal(result.failure, "invalid_execution_evidence");
+  const resumed = make();
+  const { revision } = await store.restore(resumed);
+  assert.equal((await advanceMission(resumed, { ...input, expectedRevision: revision })).status, "reconcile");
+  assert.deepEqual(resumed.snapshot().receipts, {});
+});
+
+test("an interrupted claim is reconciled and stale writers cannot dispatch", async t => {
+  const { store } = await disk(t);
+  const mission = make();
+  mission.begin("verify");
+  await store.save(mission, { expectedRevision: null });
+  const resumed = make();
+  const { revision } = await store.restore(resumed);
+  const input = { store, scope: "Verify", routes: [{
+    action: "test.run", capability: "local-test", available: true, sideEffect: false,
+    execute: () => assert.fail("interrupted action was replayed"),
+  }] };
+  await assert.rejects(advanceMission(make(), { ...input, expectedRevision: null }), /checkpoint conflict/);
+  await assert.rejects(advanceMission(make(), { ...input, expectedRevision: revision }), /checkpoint conflict/);
+  assert.equal((await advanceMission(resumed, { ...input, expectedRevision: revision })).status, "reconcile");
+});

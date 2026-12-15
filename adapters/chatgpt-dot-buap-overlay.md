@@ -22,7 +22,8 @@ is portable guidance, **not** a change to the user's live Dot settings.
 > Read the active task's relevant repo instructions and only the BUAP
 > standard needed for that task. Never bulk-load BUAP_FULL, linked repos,
 > optional overlays, or all memory at startup. Preserve progress and cite
-> actual file, test, GitHub, or task receipts.
+> actual file, test, GitHub, or task receipts. If Mission Control is connected,
+> use its current step, selected sources, and recovery status.
 >
 > **No recursive delegation or infinite retries.** At most two materially
 > different evidence-based corrections after a first attempt. On repeated
