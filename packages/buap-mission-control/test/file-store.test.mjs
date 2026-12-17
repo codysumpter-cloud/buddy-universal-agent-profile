@@ -237,3 +237,106 @@ test("an interrupted claim is reconciled and stale writers cannot dispatch", asy
   await assert.rejects(advanceMission(make(), { ...input, expectedRevision: revision }), /checkpoint conflict/);
   assert.equal((await advanceMission(resumed, { ...input, expectedRevision: revision })).status, "reconcile");
 });
+
+const twoStepProfile = {
+  ...profile,
+  capabilities: { required: [], optional: ["local-test", "repo-read"], denied: [] },
+  action_rules: [{ match: "test.run", behavior: "allow" }, { match: "repo.read", behavior: "allow" }],
+};
+const twoStepManifest = {
+  id: "two-ready", title: "Two independent steps", budget: { max_tokens: 1000, max_cost_cents: 10, max_parallel: 1 },
+  steps: [
+    { id: "verify", title: "Run tests", action: "test.run", depends_on: [], capabilities: ["local-test"],
+      checks: ["tests"], estimated_tokens: 100, estimated_cost_cents: 1 },
+    { id: "read", title: "Read repo", action: "repo.read", depends_on: [], capabilities: ["repo-read"],
+      checks: ["read"], estimated_tokens: 100, estimated_cost_cents: 1 },
+  ],
+};
+function makeTwoStep() {
+  const agent = new AgentProfileRuntime(twoStepProfile);
+  agent.bindCapability("local-test", { evidence_ref: "test:probe" });
+  agent.bindCapability("repo-read", { evidence_ref: "test:probe2" });
+  return new MissionControl(agent, twoStepManifest);
+}
+const pass = name => ({ result_ref: `fixture:${name}`, checks: [{ name, status: "pass", evidence_ref: "fixture:ok" }],
+  usage: { tokens: 1, cost_cents: 0 } });
+
+test("static scope and sources never reach a different ready step", async t => {
+  const { store } = await disk(t);
+  const result = await advanceMission(makeTwoStep(), {
+    store, expectedRevision: null, scope: "Run the checkout tests", sources: ["git:tests-only"],
+    routes: [
+      { action: "test.run", capability: "local-test", available: false, sideEffect: false, execute: () => ({}) },
+      { action: "repo.read", capability: "repo-read", available: true, sideEffect: false,
+        execute: () => assert.fail("another step's context was dispatched") },
+    ],
+  });
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "ambiguous_context");
+  assert.equal(await store.read(), null);
+});
+
+test("stepId and per-step context dispatch only the matching step's sources", async t => {
+  const routes = seen => [
+    { action: "test.run", capability: "local-test", available: false, sideEffect: false, execute: () => ({}) },
+    { action: "repo.read", capability: "repo-read", available: true, sideEffect: false,
+      execute(handoff) { seen.push(handoff); return pass("read"); } },
+  ];
+  {
+    const { store } = await disk(t);
+    const seen = [];
+    const result = await advanceMission(makeTwoStep(), {
+      store, expectedRevision: null, stepId: "verify", scope: "Run the checkout tests", sources: ["git:tests-only"],
+      routes: routes(seen),
+    });
+    assert.equal(result.status, "blocked");
+    assert.deepEqual(result.unrouted_steps, ["verify"]);
+    assert.equal(seen.length, 0);
+  }
+  {
+    const { store } = await disk(t);
+    const seen = [];
+    const result = await advanceMission(makeTwoStep(), {
+      store, expectedRevision: null, routes: routes(seen),
+      context: step => ({ scope: `Do ${step.id}`, sources: [`git:${step.id}-only`] }),
+    });
+    assert.equal(result.status, "advanced");
+    assert.equal(result.step, "read");
+    assert.equal(seen[0].scope, "Do read");
+    assert.deepEqual(seen[0].source_refs, ["git:read-only"]);
+  }
+});
+
+test("missing routes block instead of throwing", async t => {
+  const { store } = await disk(t);
+  const result = await advanceMission(make(), { store, expectedRevision: null, scope: "Verify" });
+  assert.equal(result.status, "blocked");
+  assert.deepEqual(result.unrouted_steps, ["verify"]);
+});
+
+test("executor errors keep a sanitized name and hung executors time out", async t => {
+  const route = { action: "test.run", capability: "local-test", available: true, sideEffect: false };
+  {
+    const { store } = await disk(t);
+    const result = await advanceMission(make(), { store, expectedRevision: null, scope: "Verify", routes: [
+      { ...route, execute: () => { throw new RangeError("secret path /home/x"); } },
+    ] });
+    assert.equal(result.failure, "executor_error");
+    assert.equal(result.error_name, "RangeError");
+    assert(!JSON.stringify(await store.read()).includes("secret path"));
+  }
+  {
+    const { store } = await disk(t);
+    let aborted = false;
+    const result = await advanceMission(make(), { store, expectedRevision: null, scope: "Verify", timeoutMs: 20,
+      routes: [{ ...route, execute: (_handoff, { signal }) => new Promise(() => {
+        signal.addEventListener("abort", () => { aborted = true; });
+      }) }] });
+    assert.equal(result.status, "failed");
+    assert.equal(result.failure, "executor_timeout");
+    assert.equal(aborted, true);
+    const resumed = make();
+    await store.restore(resumed);
+    assert.equal(resumed.status("verify"), "failed");
+  }
+});

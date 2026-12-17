@@ -135,6 +135,14 @@ const next = await advanceMission(mission, {
 });
 ```
 
+Static `scope` and `sources` describe one step, so they are used only when exactly
+one step is ready or `stepId` names the step to advance; otherwise the call returns
+`blocked` with reason `ambiguous_context`. To let the call pick among several ready
+steps, pass `context: step => ({ scope, sources })` instead. Optional `timeoutMs`
+fails a hung executor as `executor_timeout` and aborts the `signal` passed as the
+callback's second argument. A thrown executor error persists as `executor_error`
+and the result reports only its `error_name`.
+
 Register routes and establish availability through the host. Within each ready
 step, the first available, permitted read-only route wins. Keep the model provider
 pinned in the host configuration. The callback receives the existing typed

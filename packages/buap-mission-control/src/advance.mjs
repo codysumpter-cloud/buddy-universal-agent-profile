@@ -7,9 +7,14 @@ import { inspectMission } from "./doctor.mjs";
  * callbacks. A model may consume the handoff, but never registers routes or writes receipts.
  */
 export async function advanceMission(mission, {
-  store, expectedRevision, routes, scope, sources = [],
+  store, expectedRevision, routes = [], scope, sources = [], stepId, context, timeoutMs,
 } = {}) {
   mission.assertConsistent();
+  if (!Array.isArray(routes)) throw new TypeError("routes must be an array");
+  if (context !== undefined && typeof context !== "function") throw new TypeError("context must be a function");
+  if (timeoutMs !== undefined && !(Number.isSafeInteger(timeoutMs) && timeoutMs > 0)) {
+    throw new TypeError("timeoutMs must be a positive integer");
+  }
   const checkpoint = await store.read({
     profileHash: mission.runtime.profileHash, missionHash: mission.manifestHash,
   });
@@ -22,7 +27,14 @@ export async function advanceMission(mission, {
   if (diagnosis.requires_reconciliation.length || diagnosis.requires_usage_reconciliation.length) {
     return { status: "reconcile", revision: expectedRevision, diagnosis };
   }
-  for (const id of diagnosis.ready) {
+  const candidates = stepId === undefined ? diagnosis.ready : diagnosis.ready.filter(id => id === stepId);
+  // Static scope/sources describe one step. Without stepId or a per-step context callback they
+  // are only safe when exactly one step is ready; otherwise another step could receive them.
+  if (!context && stepId === undefined && diagnosis.ready.length > 1) {
+    return { status: "blocked", revision: expectedRevision, reason: "ambiguous_context",
+      unrouted_steps: candidates, diagnosis };
+  }
+  for (const id of candidates) {
     const step = mission.step(id);
     const route = routes.find(candidate =>
       candidate.available === true && candidate.sideEffect === false &&
@@ -33,8 +45,9 @@ export async function advanceMission(mission, {
       }).decision === "allow");
     if (!route) continue;
 
+    const stepContext = context ? await context(step) : { scope, sources };
     const handoff = createHandoff(mission.runtime, mission.manifest, id, {
-      scope, sources, requestId: `${mission.manifestHash}:${id}`,
+      scope: stepContext?.scope, sources: stepContext?.sources ?? [], requestId: `${mission.manifestHash}:${id}`,
     });
     const claim = mission.begin(id);
     if (!claim.started) return { status: "blocked", revision: expectedRevision, decision: claim.decision };
@@ -43,10 +56,22 @@ export async function advanceMission(mission, {
     let failure;
     let result;
     let usage;
+    let errorName;
+    const controller = new AbortController();
+    let timer;
     try {
-      result = await route.execute(handoff);
-    } catch {
-      failure = "executor_error";
+      const run = Promise.resolve(route.execute(handoff, { signal: controller.signal }));
+      result = timeoutMs === undefined ? await run : await Promise.race([run, new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(Object.assign(new Error("executor timed out"), { name: "TimeoutError" }));
+        }, timeoutMs);
+      })]);
+    } catch (error) {
+      errorName = typeof error?.name === "string" ? error.name.slice(0, 64) : "Error";
+      failure = errorName === "TimeoutError" ? "executor_timeout" : "executor_error";
+    } finally {
+      clearTimeout(timer);
     }
     if (!failure) {
       try {
@@ -67,13 +92,14 @@ export async function advanceMission(mission, {
       mission.fail(id, { reason: failure, usage: measured ? usage : undefined });
     }
     const finished = await store.save(mission, { expectedRevision: started.revision });
-    return { status: failure ? "failed" : "advanced", revision: finished.revision, step: id, receipt, failure };
+    return { status: failure ? "failed" : "advanced", revision: finished.revision, step: id, receipt, failure,
+      ...(errorName ? { error_name: errorName } : {}) };
   }
 
   return {
     status: diagnosis.health === "completed" ? "completed" : "blocked",
     revision: expectedRevision,
-    unrouted_steps: diagnosis.ready,
+    unrouted_steps: candidates,
     diagnosis,
   };
 }
