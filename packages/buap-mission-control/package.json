@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.mjs",
+    "./advance": "./src/advance.mjs",
     "./doctor": "./src/doctor.mjs",
     "./file-store": "./src/file-store.mjs"
   },

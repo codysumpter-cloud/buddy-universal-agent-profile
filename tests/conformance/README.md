@@ -59,3 +59,15 @@ GitHub Actions runs the same check through `.github/workflows/buap-conformance.y
 - **75-89:** Mostly compatible; needs prompt/rule tightening.
 - **50-74:** Partially compatible; useful but unreliable.
 - **0-49:** Not BUAP-compatible.
+## Model-independent execution
+
+Run `node --test packages/buap-mission-control/test/file-store.test.mjs` for
+routing, approval, evidence, usage and recovery conformance with executor
+fixtures. Fixture token values verify accounting only.
+
+For a live comparison, use identical read-only missions, registered tools,
+source limits and approval rules for each explicitly selected host/model.
+Record checkpoint-backed completion rate, eligible tool selections, interrupted
+steps correctly reconciled, actual input/output tokens when provided by the
+host, and blocked unauthorized calls. Record unavailable usage as unknown.
+Use separate checkpoints for each run and retain host/model IDs with results.

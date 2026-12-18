@@ -22,3 +22,8 @@ After install, run prompts from:
 
 - `chatgpt-projects/buddy/tests/TEST_PROMPTS.md`
 - `tests/conformance/`
+## Execution with a small context window
+
+Use the host's current step and selected source references. When Mission Control
+is connected, follow its ready, blocked, and reconcile results. Keep the current
+model and existing approvals. Report completion from verified receipts.
